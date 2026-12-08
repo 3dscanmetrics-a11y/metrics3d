@@ -18,6 +18,7 @@ const includeExact = new Set([
   'industry-civil-infrastructure.html',
   'industry-mining.html',
   'industry-property-development.html',
+  'privacy-policy.html',
 ]);
 
 const includeDirs = ['assets', 'services', 'locations'];
