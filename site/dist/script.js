@@ -685,9 +685,7 @@
 
         window.setMetricsCookieConsent = function(choice) {
             try { localStorage.setItem(CONSENT_KEY, choice); } catch (e) {}
-            if (choice === 'essential') {
-                window['ga-disable-G-14BBDHYF9B'] = true;
-            }
+            window['ga-disable-G-14BBDHYF9B'] = (choice === 'essential');
             const banner = document.getElementById('popia-cookie-banner');
             if (banner) banner.remove();
             updateStatusText(choice);
@@ -703,39 +701,24 @@
 
         const banner = document.createElement('div');
         banner.id = 'popia-cookie-banner';
+        banner.className = 'cookie-banner';
         banner.setAttribute('role', 'region');
         banner.setAttribute('aria-label', 'Cookie Notice');
-        banner.style.cssText = [
-            'position:fixed',
-            'bottom:16px',
-            'left:16px',
-            'right:16px',
-            'max-width:760px',
-            'margin:0 auto',
-            'z-index:9999',
-            'background:#0f172a',
-            'color:#e2e8f0',
-            'border:1px solid rgba(6,182,212,0.35)',
-            'border-radius:12px',
-            'padding:14px 18px',
-            'box-shadow:0 12px 32px rgba(15,23,42,0.35)',
-            'display:flex',
-            'flex-wrap:wrap',
-            'align-items:center',
-            'justify-content:space-between',
-            'gap:12px',
-            'font-size:0.875rem',
-            'line-height:1.45'
-        ].join(';');
 
         banner.innerHTML = `
-            <div style="flex:1 1 320px;">
-                We use cookies (Google Analytics &amp; LinkedIn Insight Tag) to improve site performance and B2B insights under POPIA.
-                <a href="/privacy-policy" style="color:#22d3ee;text-decoration:underline;margin-left:4px;">Privacy &amp; Cookies</a>
+            <div class="cookie-banner-content">
+                <div class="cookie-banner-heading">
+                    <span class="cookie-banner-badge" aria-hidden="true">POPIA</span>
+                    <span class="cookie-banner-title">Privacy &amp; Cookie Notice</span>
+                </div>
+                <div class="cookie-banner-text">
+                    We use cookies (Google Analytics &amp; LinkedIn Insight Tag) to improve site performance and B2B insights under POPIA.
+                    <a href="/privacy-policy" class="cookie-banner-link">Privacy &amp; Cookies</a>
+                </div>
             </div>
-            <div style="display:flex;gap:8px;flex-shrink:0;flex-wrap:wrap;">
-                <button type="button" id="popia-btn-essential" style="background:transparent;color:#cbd5e1;border:1px solid rgba(148,163,184,0.45);border-radius:8px;padding:7px 12px;font-size:0.82rem;cursor:pointer;">Essential Only</button>
-                <button type="button" id="popia-btn-accept" style="background:#06b6d4;color:#0f172a;font-weight:600;border:none;border-radius:8px;padding:7px 14px;font-size:0.82rem;cursor:pointer;">Accept All</button>
+            <div class="cookie-banner-actions">
+                <button type="button" id="popia-btn-essential" class="cookie-btn-essential">Essential Only</button>
+                <button type="button" id="popia-btn-accept" class="cookie-btn-accept">Accept All</button>
             </div>
         `;
 
