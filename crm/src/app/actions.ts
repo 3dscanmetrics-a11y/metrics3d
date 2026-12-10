@@ -14,11 +14,29 @@ import {
   sanitizeEmailSubject,
   type EmailSummaryRow,
 } from '@/lib/emailTemplate';
+import { MAX_REMINDER_RECIPIENTS, parseReminderEmailList } from '../lib/emailValidation';
 
 const QUOTES_FROM = '3D Scan Metrics Quotes <estimates@3dscanmetrics.co.za>';
 const ACCOUNTS_FROM = '3D Scan Metrics Invoicing <accounts@3dscanmetrics.co.za>';
 const ACCOUNTS_REMINDER_FROM = '3D Scan Metrics Accounts <accounts@3dscanmetrics.co.za>';
 const REPLY_TO_ISAIAH = 'isaiah@3dscanmetrics.co.za';
+
+async function persistInvoiceReminderRecipients(
+  db: CloudflareEnv['DB'],
+  invoiceId: string,
+  emails: string[]
+) {
+  await db.batch([
+    db
+      .prepare("DELETE FROM ai_automation_logs WHERE entity_type = 'invoice' AND entity_id = ? AND action_type = 'REMINDER_RECIPIENTS'")
+      .bind(invoiceId),
+    db
+      .prepare(
+        "INSERT INTO ai_automation_logs (id, entity_type, entity_id, action_type, status, result_json) VALUES (?, 'invoice', ?, 'REMINDER_RECIPIENTS', 'CONFIGURED', ?)"
+      )
+      .bind(randomUUID(), invoiceId, JSON.stringify({ emails, updatedAt: new Date().toISOString() })),
+  ]);
+}
 
 function formatEmailDate(raw?: string | null): string {
   if (!raw) return '';
@@ -151,6 +169,21 @@ export async function getInvoices() {
     const latestSetting = settingLogs.length > 0 ? settingLogs[settingLogs.length - 1] : null;
     const autoRemind = latestSetting ? String(latestSetting.status).toUpperCase() !== 'PAUSED' : true;
 
+    const recipientLogs = invLogs.filter((l) => String(l.action_type) === 'REMINDER_RECIPIENTS');
+    const latestRecipientLog = recipientLogs.length > 0 ? recipientLogs[recipientLogs.length - 1] : null;
+    let configuredReminderEmails: string[] = [];
+    if (latestRecipientLog?.result_json) {
+      try {
+        const parsed = JSON.parse(String(latestRecipientLog.result_json)) as { emails?: unknown };
+        if (Array.isArray(parsed?.emails)) {
+          const rawEmails = parsed.emails.filter((e): e is string => typeof e === 'string');
+          configuredReminderEmails = parseReminderEmailList(rawEmails).valid;
+        }
+      } catch {
+        configuredReminderEmails = [];
+      }
+    }
+
     const reminderLogs = invLogs.filter((l) => String(l.action_type) === 'PAYMENT_REMINDER');
     const reminderCount = reminderLogs.length;
     const latestReminder = reminderLogs.length > 0 ? reminderLogs[reminderLogs.length - 1] : null;
@@ -165,6 +198,10 @@ export async function getInvoices() {
     else if (daysOverdue >= 0) targetStage = 'STAGE_DUE';
 
     const resolvedEmail = String(client?.email || lead?.email || row.clientEmail || row.client_email || '');
+    const reminderEmails =
+      configuredReminderEmails.length > 0
+        ? configuredReminderEmails
+        : parseReminderEmailList(resolvedEmail).valid;
     const balanceRemaining = Math.max(0, Math.round((invAmount - amountPaid) * 100) / 100);
     const isUnpaidOrPartial = (statusStr === 'UNPAID' || statusStr === 'PARTIAL') && balanceRemaining > 0;
     const msSinceLastReminder = lastReminderAt ? Date.now() - (new Date(lastReminderAt).getTime() || 0) : Infinity;
@@ -172,7 +209,7 @@ export async function getInvoices() {
     const nextDueStage =
       isUnpaidOrPartial &&
       autoRemind &&
-      Boolean(resolvedEmail) &&
+      reminderEmails.length > 0 &&
       targetStage &&
       !sentStages.has(targetStage) &&
       msSinceLastReminder > 2 * 86400000
@@ -188,6 +225,7 @@ export async function getInvoices() {
       contactName: String(client?.name || lead?.name || row.clientName || row.client_name || 'Valued Client'),
       clientCompany: String(client?.company || lead?.company || row.client_name || row.clientName || ''),
       clientEmail: resolvedEmail,
+      reminderEmails,
       clientPhone: String(client?.phone || client?.mobile || lead?.phone || ''),
       clientAddress: [client?.billing_street || client?.billingStreet, client?.billing_city || client?.billingCity, client?.billing_postal_code || client?.billingPostalCode].filter(Boolean).join(', ') || (lead?.payload as any)?.siteLocation || '',
       clientVat: String(client?.vat_number || client?.vatNumber || client?.tax_number || client?.taxNumber || ''),
@@ -738,14 +776,66 @@ export async function toggleInvoiceAutoRemind(invoiceId: string, enabled: boolea
   return { success: true, autoRemind: enabled };
 }
 
-export async function sendInvoiceReminder(invoiceId: string, stageOverride?: string) {
+export async function updateInvoiceReminderRecipients(invoiceId: string, recipients: string[]) {
+  const cleanInvoiceId = String(invoiceId || '').trim();
+  if (!cleanInvoiceId) throw new Error('Invoice ID required');
+
+  const db = await getDb();
+  const existing = await db
+    .prepare('SELECT id FROM invoices WHERE id = ?')
+    .bind(cleanInvoiceId)
+    .first<Record<string, unknown>>();
+  if (!existing) throw new Error('Invoice not found');
+
+  const { valid, invalid, tooMany } = parseReminderEmailList(recipients);
+  if (invalid.length > 0) {
+    throw new Error(`Invalid email address(es): ${invalid.join(', ')}`);
+  }
+  if (tooMany) {
+    throw new Error(`Maximum ${MAX_REMINDER_RECIPIENTS} reminder recipients allowed per invoice.`);
+  }
+  if (valid.length === 0) {
+    throw new Error('Please provide at least one valid reminder email address.');
+  }
+
+  await persistInvoiceReminderRecipients(db, cleanInvoiceId, valid);
+
+  revalidatePath('/');
+  return { success: true, invoiceId: cleanInvoiceId, reminderEmails: valid };
+}
+
+export async function sendInvoiceReminder(
+  invoiceId: string,
+  stageOverride?: string,
+  recipientsOverride?: string[]
+) {
   const db = await getDb();
   const allInvoices = await getInvoices();
   const inv = allInvoices.find((i: any) => String(i.id) === String(invoiceId));
   if (!inv) throw new Error('Invoice not found');
 
-  if (!inv.clientEmail) {
-    throw new Error(`Client email address is missing for invoice INV-${String(inv.id).slice(0, 8).toUpperCase()}`);
+  let recipientList: string[];
+  if (Array.isArray(recipientsOverride)) {
+    const { valid, invalid, tooMany } = parseReminderEmailList(recipientsOverride);
+    if (invalid.length > 0) {
+      throw new Error(`Invalid email address(es): ${invalid.join(', ')}`);
+    }
+    if (tooMany) {
+      throw new Error(`Maximum ${MAX_REMINDER_RECIPIENTS} reminder recipients allowed per invoice.`);
+    }
+    if (valid.length === 0) {
+      throw new Error('Please provide at least one valid reminder email address.');
+    }
+    recipientList = valid;
+  } else {
+    recipientList =
+      Array.isArray(inv.reminderEmails) && inv.reminderEmails.length > 0
+        ? parseReminderEmailList(inv.reminderEmails).valid
+        : parseReminderEmailList(inv.clientEmail).valid;
+  }
+
+  if (recipientList.length === 0) {
+    throw new Error(`No valid reminder email address configured for invoice INV-${String(inv.id).slice(0, 8).toUpperCase()}`);
   }
 
   const totalAmount = Number(inv.amount || 0);
@@ -753,6 +843,10 @@ export async function sendInvoiceReminder(invoiceId: string, stageOverride?: str
   const balanceDue = Math.max(0, Math.round((totalAmount - paidAmount) * 100) / 100);
   if (balanceDue <= 0 || String(inv.status).toUpperCase() === 'PAID') {
     throw new Error('This invoice is already paid in full.');
+  }
+
+  if (Array.isArray(recipientsOverride)) {
+    await persistInvoiceReminderRecipients(db, String(inv.id), recipientList);
   }
 
   const daysOverdue = Number(inv.daysOverdue ?? 0);
@@ -794,7 +888,7 @@ export async function sendInvoiceReminder(invoiceId: string, stageOverride?: str
     name: String(inv.contactName || inv.clientName || 'Valued Client'),
     company: String(inv.clientCompany || inv.clientName || ''),
     accountNumber: `CLI-${String(inv.clientId || inv.id).slice(0, 6).toUpperCase()}`,
-    email: String(inv.clientEmail || ''),
+    email: String(inv.clientEmail || recipientList[0] || ''),
     phone: String(inv.clientPhone || ''),
     vatNumber: String(inv.clientVat || ''),
     billingStreet: String(inv.clientAddress || ''),
@@ -854,10 +948,14 @@ export async function sendInvoiceReminder(invoiceId: string, stageOverride?: str
         'If payment has already been made, please disregard this notice or reply with your proof of payment so we can update your project statement.',
     });
 
+    const shouldCcIsaiah = !recipientList.some(
+      (e) => e.toLowerCase() === REPLY_TO_ISAIAH.toLowerCase()
+    );
+
     await resend.emails.send({
       from: ACCOUNTS_REMINDER_FROM,
-      to: inv.clientEmail,
-      cc: ['isaiah@3dscanmetrics.co.za'],
+      to: recipientList,
+      ...(shouldCcIsaiah ? { cc: [REPLY_TO_ISAIAH] } : {}),
       replyTo: REPLY_TO_ISAIAH,
       subject: sanitizeEmailSubject(subjectLabel),
       html: rendered.html,
@@ -884,7 +982,7 @@ export async function sendInvoiceReminder(invoiceId: string, stageOverride?: str
       randomUUID(),
       invoiceId,
       stage,
-      JSON.stringify({ stage, to: inv.clientEmail, balanceDue, project: projectScope, sentAt: nowIso }),
+      JSON.stringify({ stage, to: recipientList, balanceDue, project: projectScope, sentAt: nowIso }),
       nowIso
     )
     .run();
@@ -895,7 +993,8 @@ export async function sendInvoiceReminder(invoiceId: string, stageOverride?: str
     invoiceId,
     stage,
     sentAt: nowIso,
-    to: inv.clientEmail,
+    to: recipientList.join(', '),
+    recipients: recipientList,
     balanceDue,
   };
 }
