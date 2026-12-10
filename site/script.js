@@ -1,5 +1,62 @@
 // script.js
 
+    // --- GA4 / POPIA Consent-Aware Event Tracking Helper ---
+    function trackEvent(eventName, params = {}) {
+        try {
+            let consent = null;
+            try {
+                consent = localStorage.getItem('metrics3d_cookie_consent');
+            } catch (err) {
+                consent = null;
+            }
+            if (consent === 'essential') return;
+            if (typeof window.gtag === 'function') {
+                window.gtag('event', eventName, params);
+            }
+        } catch (err) {
+            // Never throw or block user actions
+        }
+    }
+
+    // Delegated conversion & CTA click tracking (phone, email, CTA buttons)
+    document.addEventListener('click', (e) => {
+        try {
+            const target = e.target;
+            if (!target || typeof target.closest !== 'function') return;
+
+            const pagePath = window.location.pathname || '/';
+
+            const linkEl = target.closest('a[href]');
+            if (linkEl) {
+                const rawHref = (linkEl.getAttribute('href') || '').trim();
+                const lowerHref = rawHref.toLowerCase();
+                if (lowerHref.startsWith('tel:')) {
+                    trackEvent('click_phone', {
+                        phone_number: rawHref.slice(4).trim(),
+                        page_path: pagePath
+                    });
+                } else if (lowerHref.startsWith('mailto:')) {
+                    trackEvent('click_email', {
+                        page_path: pagePath
+                    });
+                }
+            }
+
+            const ctaEl = target.closest('.cta-btn, .cta-btn-secondary');
+            if (ctaEl) {
+                const ctaText = (ctaEl.textContent || '').replace(/\s+/g, ' ').trim();
+                const destination = (ctaEl.getAttribute('href') || '').trim();
+                trackEvent('cta_click', {
+                    cta_text: ctaText,
+                    destination: destination,
+                    page_path: pagePath
+                });
+            }
+        } catch (err) {
+            // Never block navigation or click behavior
+        }
+    });
+
     // Smooth scrolling for anchor links
     document.querySelectorAll('a[href^="#"]').forEach(anchor => {
         anchor.addEventListener('click', function (e) {
@@ -158,6 +215,24 @@
         const totalSteps = 5;
         const nextBtn = document.getElementById('wizard-next');
         const prevBtn = document.getElementById('wizard-prev');
+        const wizardStepNames = {
+            1: 'Scope',
+            2: 'Logistics',
+            3: 'Accuracy',
+            4: 'Deliverables',
+            5: 'Details'
+        };
+        const trackedWizardSteps = new Set();
+
+        function trackCalculatorStep(stepNumber) {
+            if (stepNumber < 2 || stepNumber > totalSteps) return;
+            if (trackedWizardSteps.has(stepNumber)) return;
+            trackedWizardSteps.add(stepNumber);
+            trackEvent('calculator_step', {
+                step_number: stepNumber,
+                step_name: wizardStepNames[stepNumber] || `Step ${stepNumber}`
+            });
+        }
 
         function syncStepTabInteractivity() {
             document.querySelectorAll('.wizard-step').forEach(stepEl => {
@@ -186,8 +261,12 @@
                 if (!editState.active) return;
                 const targetStep = parseInt(stepEl.dataset.step, 10);
                 if (!Number.isNaN(targetStep) && targetStep >= 1 && targetStep <= totalSteps) {
+                    const prevStep = currentStep;
                     currentStep = targetStep;
                     updateWizardUI();
+                    if (currentStep > prevStep) {
+                        trackCalculatorStep(currentStep);
+                    }
                 }
             };
             stepEl.addEventListener('click', jumpToStep);
@@ -586,6 +665,7 @@
                     if (!validateStep(currentStep)) return;
                     currentStep++;
                     updateWizardUI();
+                    trackCalculatorStep(currentStep);
                 } else if (currentStep === totalSteps) {
                     if (editState.active) {
                         for (const stepToCheck of [1, 2, 5]) {
@@ -723,6 +803,16 @@
                             editState.previousEstimate = updatedEstimate;
                             editState.justSaved = true;
 
+                            trackEvent('update_lead', {
+                                currency: 'ZAR',
+                                value: Number(result.mid) || 0,
+                                lead_type: 'instant_estimate',
+                                complexity: payload.complexity,
+                                deliverables: (payload.deliverables || []).join(','),
+                                area_unknown: Boolean(payload.areaUnknown),
+                                is_revision: true
+                            });
+
                             if (totalDisplay) {
                                 totalDisplay.textContent = updatedEstimate
                                     ? `Estimate Updated! Check your inbox for your revised scoping breakdown (${updatedEstimate}).`
@@ -735,6 +825,17 @@
                             nextBtn.disabled = true;
                         } else {
                             freshSubmitted = true;
+
+                            trackEvent('generate_lead', {
+                                currency: 'ZAR',
+                                value: Number(result.mid) || 0,
+                                lead_type: 'instant_estimate',
+                                complexity: payload.complexity,
+                                deliverables: (payload.deliverables || []).join(','),
+                                area_unknown: Boolean(payload.areaUnknown),
+                                is_revision: false
+                            });
+
                             if (totalDisplay) {
                                 totalDisplay.textContent = 'Estimate Sent! Please check your email inbox for your detailed scoping breakdown.';
                                 totalDisplay.style.color = '#047857';

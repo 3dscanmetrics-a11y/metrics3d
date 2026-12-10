@@ -1,12 +1,43 @@
 # 3D Scan Metrics
 
-3D Scan Metrics provides high-precision 3D laser scanning, Scan-to-BIM, reverse engineering, and quality inspection services across South Africa.
-Primary locations served: Johannesburg, Pretoria, Cape Town, Durban, Port Elizabeth, Sandton, and Centurion.
+> Survey-grade 3D Laser Scanning, Building Laser Scanning, Industrial & Plant Laser Scanning, As-Built Laser Scanning, Scan-to-BIM (Autodesk Revit LOD 200–500), Reverse Engineering (STEP/IGES), and Quality Inspection across South Africa & SADC Cross-Border Deployment.
 
-## Services
-- High-Definition 3D Laser Scanning
-- Scan-to-BIM Modeling (Autodesk Revit, LOD 200-500)
-- Industrial Reverse Engineering
-- Quality Inspection
+## Overview
+3D Scan Metrics delivers high-definition terrestrial and mobile LiDAR reality capture at ±2mm accuracy for architects, EPCM contractors, structural and MEP engineers, mine operators, and property developers. Based in Gauteng with 24–48h Gauteng mobilisation, our field teams deploy nationwide across South Africa and cross-border throughout the SADC region (Angola, Namibia, Zambia, Zimbabwe, Botswana, DRC, Eswatini, and Mozambique).
 
-Website: https://www.3dscanmetrics.co.za/
+## Instant Online Scoping Estimate Calculator
+- [Instant Online Scoping Estimate Calculator](https://www.3dscanmetrics.co.za/contact#estimator): 5-step interactive estimator providing an immediate indicative ZAR scoping range emailed with a self-service edit link.
+
+## Core Services
+- [All 3D Scanning Services](https://www.3dscanmetrics.co.za/services/)
+- [3D Laser Scanning](https://www.3dscanmetrics.co.za/services/3d-laser-scanning/): High-definition Building Laser Scanning, Industrial & Plant Laser Scanning, and As-Built Laser Scanning at ±2mm accuracy.
+- [Scan-to-BIM (Autodesk Revit LOD 200–500)](https://www.3dscanmetrics.co.za/services/scan-to-bim/): Architectural, structural, MEP, and site/civil BIM models authored directly from registered point clouds.
+- [Reverse Engineering (STEP/IGES)](https://www.3dscanmetrics.co.za/services/reverse-engineering/): Parametric 3D CAD reconstruction of legacy plant, piping, chutes, and mechanical assemblies in STEP/IGES formats.
+- [Quality Inspection](https://www.3dscanmetrics.co.za/services/quality-inspection/): Deviation heatmaps, floor flatness/levelness verification, structural deflection checks, and as-built vs. design QA/QC.
+
+## Technical Specifications & Deliverables
+- **Accuracy:** ±2mm survey-grade point cloud registration, tie-in to local or national coordinate systems (Hartebeesthoek94 / Lo grids).
+- **Mobilisation:** 24–48h Gauteng mobilisation; rapid nationwide South Africa & SADC Cross-Border Deployment.
+- **Deliverable Formats:** `.RCP`, `.E57`, `.LAS` (registered point clouds), `.RVT` (Autodesk Revit BIM LOD 200–500), `.DWG` (2D CAD as-built plans, sections, elevations), `.STEP`/`.IGES` (reverse-engineered CAD), plus browser-based point cloud viewers.
+
+## Industries Served
+- [Property Development & Commercial Architecture](https://www.3dscanmetrics.co.za/industry-property-development)
+- [Civil Infrastructure](https://www.3dscanmetrics.co.za/industry-civil-infrastructure)
+- [Mining & Industrial Plants](https://www.3dscanmetrics.co.za/industry-mining)
+
+## Service Locations (South Africa & SADC)
+- [All South Africa & SADC Locations](https://www.3dscanmetrics.co.za/locations/)
+- [3D Laser Scanning Johannesburg](https://www.3dscanmetrics.co.za/locations/3d-laser-scanning-johannesburg/)
+- [3D Laser Scanning Sandton](https://www.3dscanmetrics.co.za/locations/3d-laser-scanning-sandton/)
+- [3D Laser Scanning Pretoria](https://www.3dscanmetrics.co.za/locations/3d-laser-scanning-pretoria/)
+- [3D Laser Scanning Centurion](https://www.3dscanmetrics.co.za/locations/3d-laser-scanning-centurion/)
+- [3D Laser Scanning Cape Town](https://www.3dscanmetrics.co.za/locations/3d-laser-scanning-cape-town/)
+- [3D Laser Scanning Durban](https://www.3dscanmetrics.co.za/locations/3d-laser-scanning-durban/)
+- [3D Laser Scanning Port Elizabeth (Gqeberha)](https://www.3dscanmetrics.co.za/locations/3d-laser-scanning-port-elizabeth/)
+- **SADC Cross-Border Deployment:** Angola, Namibia, Zambia, Zimbabwe, Botswana, DRC, Eswatini, and Mozambique.
+
+## Contact
+- Website: https://www.3dscanmetrics.co.za/
+- Contact & Scoping Estimator: https://www.3dscanmetrics.co.za/contact
+- Email: isaiah@3dscanmetrics.co.za
+- Phone: +27 82 733 6873

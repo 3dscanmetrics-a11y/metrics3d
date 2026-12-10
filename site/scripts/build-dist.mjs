@@ -14,6 +14,7 @@ const includeExact = new Set([
   'robots.txt',
   '_routes.json',
   'hero_scan.png',
+  'hero_scan.webp',
   'scan_to_bim_bg.png',
   'industry-civil-infrastructure.html',
   'industry-mining.html',
@@ -58,6 +59,7 @@ for (const name of readdirSync(root)) {
     name.endsWith('.html') ||
     name.endsWith('.css') ||
     name.endsWith('.png') ||
+    name.endsWith('.webp') ||
     name.endsWith('.xml') ||
     name === 'robots.txt' ||
     name === 'llms.txt' ||

@@ -1,5 +1,9 @@
 import { handleQuote } from './quote.js';
 
+const APEX_HOST = '3dscanmetrics.co.za';
+const CANONICAL_HOST = 'www.3dscanmetrics.co.za';
+const CANONICAL_ORIGIN = `https://${CANONICAL_HOST}`;
+
 export default {
   /**
    * @param {Request} request
@@ -9,8 +13,29 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
+    // Keep /api/quote un-redirected across all methods (POST/PUT/OPTIONS/GET)
+    // so API clients and edit-mode fetches never break on apex or www.
     if (url.pathname === '/api/quote' || url.pathname === '/api/quote/') {
       return handleQuote(request, env, ctx);
+    }
+
+    const hostname = url.hostname.toLowerCase();
+    const isApex = hostname === APEX_HOST;
+    const isProductionHost = isApex || hostname === CANONICAL_HOST;
+
+    // Permanent 301 redirect for legacy calculator URLs directly to the canonical estimator anchor.
+    if (
+      url.pathname === '/calculator.html' ||
+      url.pathname === '/calculator' ||
+      url.pathname === '/calculator/'
+    ) {
+      const targetOrigin = isProductionHost ? CANONICAL_ORIGIN : url.origin;
+      return Response.redirect(`${targetOrigin}/contact#estimator`, 301);
+    }
+
+    // Permanent 301 apex-to-www redirect for GET/HEAD page requests to prevent split indexing authority.
+    if (isApex && (request.method === 'GET' || request.method === 'HEAD')) {
+      return Response.redirect(`${CANONICAL_ORIGIN}${url.pathname}${url.search}`, 301);
     }
 
     // Serve canonical homepage directly (200 OK with <link rel="canonical" href="https://www.3dscanmetrics.co.za/">)
