@@ -1,5 +1,11 @@
 import { loadPricing, calculateEstimateRange } from './pricing.js';
-import { sendResendEmail, clientEstimateHtml, leadNotifyHtml } from './email.js';
+import {
+  sendResendEmail,
+  clientEstimateHtml,
+  leadNotifyHtml,
+  leadNotifyText,
+  parseSafeEmail,
+} from './email.js';
 
 const quoteHits = new Map();
 
@@ -27,12 +33,13 @@ export async function handleQuote(request, env, ctx) {
     return cors(json({ success: false, error: 'Invalid JSON body' }, 400));
   }
 
-  const email = String(body.email || '').trim();
+  const rawEmail = String(body.email || '');
   const project = String(body.project || '').trim();
-  if (!email || !project) {
+  if (!rawEmail.trim() || !project) {
     return cors(json({ success: false, error: 'email and project are required' }, 400));
   }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+  const email = parseSafeEmail(rawEmail);
+  if (!email) {
     return cors(json({ success: false, error: 'Valid email is required' }, 400));
   }
 
@@ -94,13 +101,15 @@ export async function handleQuote(request, env, ctx) {
     const apiKey = env.RESEND_API_KEY;
     if (apiKey) {
       const from = '3D Scan Metrics <isaiah@3dscanmetrics.co.za>';
+      const subjectProject = sanitizeSubjectPart(project, 140);
+      const subjectEstimate = sanitizeSubjectPart(estimate.formatted, 80);
       ctx.waitUntil(
         (async () => {
           await sendResendEmail({
             apiKey,
             from,
             to: email,
-            subject: `Indicative Scoping Estimate - ${project}`,
+            subject: `Indicative Scoping Estimate - ${subjectProject}`,
             html: clientEstimateHtml({
               project,
               area: estimate.area,
@@ -110,20 +119,23 @@ export async function handleQuote(request, env, ctx) {
           });
 
           if (env.LEAD_NOTIFY_EMAIL) {
+            const leadNotifyArgs = {
+              leadId,
+              email,
+              phone,
+              project,
+              company: body.company,
+              estimate: estimate.formatted,
+              payload,
+            };
             await sendResendEmail({
               apiKey,
               from,
               to: env.LEAD_NOTIFY_EMAIL,
-              subject: `New lead: ${project} (${estimate.formatted})`,
-              html: leadNotifyHtml({
-                leadId,
-                email,
-                phone,
-                project,
-                company: body.company,
-                estimate: estimate.formatted,
-                payload,
-              }),
+              replyTo: email,
+              subject: `New lead: ${subjectProject} (${subjectEstimate})`,
+              html: leadNotifyHtml(leadNotifyArgs),
+              text: leadNotifyText(leadNotifyArgs),
             });
           }
         })().catch((err) => console.error('[quote] email failed', err))
@@ -161,6 +173,18 @@ function cors(response) {
   headers.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
   headers.set('Access-Control-Allow-Headers', 'Content-Type');
   return new Response(response.body, { status: response.status, headers });
+}
+
+function sanitizeSubjectPart(value, maxLen = 140) {
+  const raw = String(value ?? '');
+  const wellFormed = typeof raw.toWellFormed === 'function' ? raw.toWellFormed() : raw;
+  const collapsed = wellFormed
+    .replace(/[\x00-\x1f\x7f\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const chars = Array.from(collapsed);
+  if (chars.length <= maxLen) return collapsed;
+  return `${chars.slice(0, Math.max(0, maxLen - 1)).join('').trimEnd()}…`;
 }
 
 function allowQuote(ip) {
