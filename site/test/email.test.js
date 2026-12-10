@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 
 import {
   clientEstimateHtml,
+  clientEstimateText,
   leadNotifyHtml,
   leadNotifyText,
+  computeLeadChanges,
   sendResendEmail,
   parseSafeEmail,
 } from '../src/email.js';
@@ -358,4 +360,238 @@ test('parseSafeEmail rejects unsafe characters/headers and sendResendEmail sanit
 
   assert.equal(capturedBody.subject, 'New lead: Injected Subject');
   assert.equal(capturedBody.reply_to, undefined);
+});
+
+
+test('clientEstimateHtml and clientEstimateText render full questionnaire recap, action bar, and edit link', () => {
+  const editUrl = 'https://www.3dscanmetrics.co.za/contact?edit=lead-42&token=1999999999.abc_DEF-123#estimator';
+  const args = {
+    project: 'Pretoria Warehouse As-Built',
+    area: 1800,
+    complexity: 'Industrial Facility / Plant',
+    estimate: 'R 38 000,00 – R 52 000,00',
+    company: 'BuildCorp SA',
+    email: 'client@buildcorp.co.za',
+    phone: '+27 82 555 0101',
+    editUrl,
+    payload: {
+      project: 'Pretoria Warehouse As-Built',
+      location: 'Silverton, Pretoria',
+      purpose: 'Scan-to-BIM',
+      complexity: 'Industrial Facility / Plant',
+      area: '1800',
+      areaUnknown: false,
+      access: 'After hours / Weekend',
+      safety: 'Full site induction & medicals required',
+      power: 'Limited / dark areas',
+      accuracy: 'High (+/- 2mm)',
+      deliverables: ['raw', 'bim'],
+      bimLevel: '300',
+      systems: ['architectural', 'structural', 'mep'],
+      reference: 'https://drive.google.com/file/d/ref-123/view',
+      dateMob: '2026-12-15',
+      dateDue: '2027-01-20',
+      internalSecretField: 'should-not-appear-in-client-email',
+    },
+  };
+
+  const html = clientEstimateHtml(args);
+  const text = clientEstimateText(args);
+
+  assert.match(html, /Your Indicative Scoping Estimate/);
+  assert.match(html, /Instant Pricing Engine/);
+  assert.match(html, /1,800 sqm/);
+  assert.match(html, /Silverton, Pretoria/);
+  assert.match(html, /R 38 000,00 – R 52 000,00/);
+  assert.match(html, /#dc2626/i);
+  assert.match(html, /Reply to Confirm or Ask a Question/);
+  assert.match(html, /Edit Your Answers/);
+  assert.match(html, /href="https:\/\/www\.3dscanmetrics\.co\.za\/contact\?edit=lead-42&amp;token=1999999999\.abc_DEF-123#estimator"/);
+  assert.match(html, /stays active for 7 days while our engineer reviews your request/i);
+  assert.match(html, /Your submitted questionnaire/);
+  assert.match(html, /1\.<\/span> Project Scope &amp; Site/);
+  assert.match(html, /2\.<\/span> Logistics, Access &amp; Safety/);
+  assert.match(html, /3\.<\/span> Deliverables &amp; Technical Specs/);
+  assert.match(html, /4\.<\/span> Target Schedule/);
+  assert.match(html, /15 Dec 2026/);
+  assert.match(html, /20 Jan 2027/);
+  assert.match(html, /LOD 300 — Precise geometry/);
+  assert.match(html, /Architectural, Structural, MEP Services/);
+  assert.doesNotMatch(html, /should-not-appear-in-client-email/);
+
+  const mailtoMatch = html.match(/href="(mailto:isaiah@3dscanmetrics\.co\.za\?[^"]+)"/);
+  assert.ok(mailtoMatch, 'Expected primary reply mailto CTA');
+  const rawHref = mailtoMatch[1].replaceAll('&amp;', '&');
+  assert.ok(rawHref.length <= 1800, `client mailto too long: ${rawHref.length}`);
+
+  assert.match(text, /YOUR INDICATIVE SCOPING ESTIMATE/);
+  assert.match(text, /Site Size \/ Area: 1,800 sqm/);
+  assert.match(text, /Edit Your Answers \(active for 7 days\): https:\/\/www\.3dscanmetrics\.co\.za\/contact\?edit=lead-42&token=1999999999\.abc_DEF-123#estimator/);
+  assert.match(text, /1\. PROJECT SCOPE & SITE/);
+  assert.match(text, /4\. TARGET SCHEDULE/);
+  assert.doesNotMatch(text, /should-not-appear-in-client-email/);
+});
+
+test('clientEstimateHtml and clientEstimateText support revision mode and block unsafe editUrl/XSS', () => {
+  const args = {
+    project: 'Plant <script>alert(1)</script>',
+    area: 5000,
+    complexity: 'Industrial Facility / Plant',
+    estimate: 'R 95 000,00 – R 130 000,00',
+    previousEstimate: 'R 45 000,00 – R 60 000,00',
+    isRevision: true,
+    editUrl: 'javascript:alert(document.cookie)',
+    payload: {
+      project: 'Plant <script>alert(1)</script>',
+      areaUnknown: true,
+      areaBucket: '5000',
+      purpose: '<img src=x onerror=alert(1)>',
+      reference: 'javascript:void(0)',
+    },
+  };
+
+  const html = clientEstimateHtml(args);
+  const text = clientEstimateText(args);
+
+  assert.match(html, /Your Updated Scoping Estimate/);
+  assert.match(html, /Instant Pricing Engine · Revised Scope/);
+  assert.match(html, /Previous range:/);
+  assert.match(html, /R 45 000,00 – R 60 000,00/);
+  assert.match(html, /Your updated questionnaire/);
+  assert.doesNotMatch(html, /Edit Your Answers/);
+  assert.doesNotMatch(html, /href="javascript:/i);
+  assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/);
+  assert.doesNotMatch(html, /<img src=x/);
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+
+  assert.match(text, /YOUR UPDATED SCOPING ESTIMATE/);
+  assert.match(text, /Previous Range:\s+R 45 000,00 – R 60 000,00/);
+  assert.doesNotMatch(text, /javascript:alert/);
+  assert.doesNotMatch(text, /Edit Your Answers/);
+});
+
+test('leadNotifyHtml and leadNotifyText render revision diff card and escape XSS in diff values', () => {
+  const changes = [
+    { label: 'Estimate Range', from: 'R 45 000 – R 60 000', to: 'R 85 000 – R 110 000' },
+    { label: 'Site Size / Area', from: '1,000 sqm', to: '2,500 sqm' },
+    { label: 'Project Name', from: 'Old <script>x</script>', to: 'New <b>Plant</b>' },
+  ];
+
+  const args = {
+    leadId: 'lead-rev-1',
+    email: 'client@factory.co.za',
+    phone: '+27 82 444 3333',
+    project: 'New <b>Plant</b>',
+    company: 'Factory Co',
+    estimate: 'R 85 000 – R 110 000',
+    previousEstimate: 'R 45 000 – R 60 000',
+    isRevision: true,
+    changes,
+    payload: {
+      contact_name: 'Lerato',
+      area: '2500',
+      deliverables: ['raw', 'cad'],
+    },
+  };
+
+  const html = leadNotifyHtml(args);
+  const text = leadNotifyText(args);
+
+  assert.match(html, /Lead Updated by Client/);
+  assert.match(html, /MetricsCRM revision alert/);
+  assert.match(html, /Changes Made by Client/);
+  assert.match(html, /Updated questionnaire/);
+  assert.match(html, /1,000 sqm/);
+  assert.match(html, /2,500 sqm/);
+  assert.match(html, /&lt;script&gt;x&lt;\/script&gt;/);
+  assert.match(html, /&lt;b&gt;Plant&lt;\/b&gt;/);
+  assert.doesNotMatch(html, /<script>x<\/script>/);
+  // Ensure Estimate Range is not duplicated when already in changes
+  assert.equal((html.match(/>Estimate Range</g) || []).length, 1);
+
+  assert.match(text, /LEAD UPDATED BY CLIENT/);
+  assert.match(text, /CHANGES MADE BY CLIENT/);
+  assert.match(text, /- Estimate Range: R 45 000 – R 60 000 -> R 85 000 – R 110 000/);
+  assert.match(text, /- Site Size \/ Area: 1,000 sqm -> 2,500 sqm/);
+  assert.match(text, /UPDATED QUESTIONNAIRE/);
+});
+
+test('computeLeadChanges detects field diffs cleanly and ignores array order differences', () => {
+  const oldPayload = {
+    project: 'North Wing',
+    contact_name: 'Sam',
+    company: 'Acme',
+    email: 'sam@acme.co.za',
+    phone: '+27 82 111 2222',
+    location: 'Cape Town',
+    purpose: 'As-Built Documentation',
+    complexity: 'Commercial/Retail/Residential',
+    area: '500',
+    areaUnknown: false,
+    access: 'Standard business hours only',
+    safety: 'Standard PPE',
+    power: 'Yes',
+    accuracy: 'Standard',
+    deliverables: ['cad', 'raw'],
+    bimLevel: '',
+    systems: ['mep', 'architectural'],
+    reference: 'https://example.com/old',
+    dateMob: '2026-12-10',
+    dateDue: '2026-12-20',
+  };
+
+  // Same logical data with reordered arrays -> no changes
+  const sameLogical = {
+    ...oldPayload,
+    deliverables: ['raw', 'cad'],
+    systems: ['architectural', 'mep'],
+  };
+  assert.deepEqual(
+    computeLeadChanges(oldPayload, sameLogical, 'R 20 000 – R 28 000', 'R 20 000 – R 28 000'),
+    []
+  );
+
+  // Changed fields across questionnaire
+  const newPayload = {
+    ...oldPayload,
+    project: 'North & East Wing',
+    areaUnknown: true,
+    areaBucket: '5000',
+    complexity: 'Industrial Facility / Plant',
+    deliverables: ['raw', 'cad', 'bim'],
+    bimLevel: '300',
+    systems: ['architectural', 'structural', 'mep'],
+    dateDue: '2027-01-15',
+  };
+
+  const diff = computeLeadChanges(
+    oldPayload,
+    newPayload,
+    'R 20 000 – R 28 000',
+    'R 150 000 – R 210 000'
+  );
+
+  const byLabel = Object.fromEntries(diff.map((d) => [d.label, d]));
+  assert.deepEqual(byLabel['Estimate Range'], {
+    label: 'Estimate Range',
+    from: 'R 20 000 – R 28 000',
+    to: 'R 150 000 – R 210 000',
+  });
+  assert.deepEqual(byLabel['Project Name'], {
+    label: 'Project Name',
+    from: 'North Wing',
+    to: 'North & East Wing',
+  });
+  assert.equal(byLabel['Site Size / Area'].from, '500 sqm');
+  assert.match(byLabel['Site Size / Area'].to, /Massive \(~5,000\+ sqm/);
+  assert.equal(byLabel['Facility / Complexity'].to, 'Industrial Facility / Plant');
+  assert.match(byLabel['Deliverables'].to, /3D BIM Model \(LOD 300\)/);
+  assert.match(byLabel['BIM Level of Development'].to, /LOD 300 — Precise geometry/);
+  assert.equal(byLabel['BIM Systems to Model'].to, 'Architectural, MEP Services, Structural');
+  assert.deepEqual(byLabel['Target Delivery Date'], {
+    label: 'Target Delivery Date',
+    from: '20 Dec 2026',
+    to: '15 Jan 2027',
+  });
+  assert.equal(byLabel['Email'], undefined);
 });

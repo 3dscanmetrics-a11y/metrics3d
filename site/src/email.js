@@ -8,11 +8,15 @@ const BRAND = {
   background: '#f8fafc',
   border: '#e2e8f0',
   rowDivider: '#f1f5f9',
+  diffBackground: '#fff7ed',
+  diffBorder: '#fed7aa',
+  diffDivider: '#ffedd5',
   white: '#ffffff',
 };
 
 const LOGO_URL = 'https://www.3dscanmetrics.co.za/logo.png';
 const WEBSITE_URL = 'https://www.3dscanmetrics.co.za';
+const ENGINEER_EMAIL = 'isaiah@3dscanmetrics.co.za';
 const FONT_STACK = "'Outfit', Arial, sans-serif";
 
 const AREA_BUCKET_LABELS = {
@@ -36,6 +40,7 @@ const BIM_SYSTEM_LABELS = {
   site: 'Site / Civil',
 };
 
+const DELIVERABLE_ORDER = ['raw', 'viewer', 'cad', 'topo', 'bim'];
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 const KNOWN_PAYLOAD_KEYS = new Set([
@@ -96,49 +101,202 @@ export async function sendResendEmail({ apiKey, from, to, subject, html, replyTo
   return res.json();
 }
 
-export function clientEstimateHtml({ project, area, complexity, estimate }) {
-  const safeProject = escapeHtml(project);
-  const safeArea = escapeHtml(area);
-  const safeComplexity = escapeHtml(complexity);
-  const safeEstimate = escapeHtml(estimate);
+export function clientEstimateHtml({
+  project,
+  area,
+  complexity,
+  estimate,
+  payload,
+  company,
+  email,
+  phone,
+  editUrl,
+  isRevision = false,
+  previousEstimate,
+} = {}) {
+  const model = buildClientEstimateModel({
+    project,
+    area,
+    complexity,
+    estimate,
+    payload,
+    company,
+    email,
+    phone,
+    editUrl,
+    isRevision,
+    previousEstimate,
+  });
+
+  const safeProject = escapeHtml(model.projectName);
+  const safeEstimate = escapeHtml(model.estimateStr);
+
+  const summaryRows = [
+    summaryRow('Site Size / Area', model.siteAreaText),
+    summaryRow('Complexity', model.complexityText),
+    ...(model.siteLocation ? [summaryRow('Site Location', model.siteLocation)] : []),
+    ...(model.formattedDeliverables.length > 0
+      ? [summaryRow('Deliverables', model.formattedDeliverables.join(', '))]
+      : []),
+  ].join('');
+
+  const previousRangeHtml = model.showPreviousEstimate
+    ? `<p style="margin:8px 0 0;color:${BRAND.muted};font-family:${FONT_STACK};font-size:13px;line-height:1.5;">Previous range: <span style="text-decoration:line-through;">${escapeHtml(model.previousEstimateStr)}</span></p>`
+    : '';
+
+  const actionBarHtml = renderClientActionBar(model);
+  const recapHtml = model.hasPayload
+    ? `
+      <p style="margin:26px 0 12px;color:${BRAND.navy};font-family:${FONT_STACK};font-size:15px;font-weight:700;line-height:1.4;">${
+        model.isRevision ? 'Your updated questionnaire' : 'Your submitted questionnaire'
+      }</p>
+      ${model.recapSections.map((section) => renderSectionTable(section)).join('')}`
+    : '';
+
+  const introHtml = model.isRevision
+    ? `We have received your updated scoping details for <strong style="color:${BRAND.navy};">${safeProject}</strong>. Here is your revised <strong style="color:${BRAND.navy};">preliminary range</strong>:`
+    : `Thank you for using our Instant Pricing Engine. Based on the specifications provided, here is a <strong style="color:${BRAND.navy};">preliminary range</strong> for <strong style="color:${BRAND.navy};">${safeProject}</strong>:`;
 
   return emailDocument({
-    preheader: `Your preliminary scoping estimate for ${safeProject}`,
-    title: 'Your Indicative Scoping Estimate',
-    eyebrow: 'Instant Pricing Engine',
+    preheader: escapeHtml(
+      model.isRevision
+        ? `Your updated scoping estimate for ${model.projectName || 'your project'}`
+        : `Your preliminary scoping estimate for ${model.projectName || 'your project'}`
+    ),
+    title: model.isRevision ? 'Your Updated Scoping Estimate' : 'Your Indicative Scoping Estimate',
+    eyebrow: model.isRevision ? 'Instant Pricing Engine · Revised Scope' : 'Instant Pricing Engine',
     content: `
       <p style="margin:0 0 24px;color:${BRAND.muted};font-family:${FONT_STACK};font-size:16px;line-height:1.65;">
-        Thank you for using our Instant Pricing Engine. Based on the specifications provided, here is a
-        <strong style="color:${BRAND.navy};">preliminary range</strong> for
-        <strong style="color:${BRAND.navy};">${safeProject}</strong>:
+        ${introHtml}
       </p>
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:separate;background:${BRAND.background};border:1px solid ${BRAND.border};border-left:5px solid ${BRAND.red};border-radius:10px;">
         <tr>
-          <td style="padding:24px;">
+          <td style="padding:22px 24px;">
             <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;">
+              ${summaryRows}
               <tr>
-                <td style="padding:0 0 12px;color:${BRAND.muted};font-family:${FONT_STACK};font-size:15px;line-height:1.5;"><strong style="color:${BRAND.navy};">Area:</strong> ${safeArea} sqm</td>
-              </tr>
-              <tr>
-                <td style="padding:0 0 22px;color:${BRAND.muted};font-family:${FONT_STACK};font-size:15px;line-height:1.5;"><strong style="color:${BRAND.navy};">Complexity:</strong> ${safeComplexity}</td>
-              </tr>
-              <tr>
-                <td style="padding:20px 0 0;border-top:1px solid ${BRAND.border};">
+                <td colspan="2" style="padding:18px 0 0;border-top:1px solid ${BRAND.border};">
                   <p style="margin:0 0 6px;color:${BRAND.orangeText};font-family:${FONT_STACK};font-size:12px;font-weight:700;letter-spacing:1.1px;line-height:1.4;text-transform:uppercase;">Indicative range</p>
                   <p style="margin:0;color:${BRAND.red};font-family:${FONT_STACK};font-size:27px;font-weight:700;line-height:1.25;">${safeEstimate}</p>
+                  ${previousRangeHtml}
                 </td>
               </tr>
             </table>
           </td>
         </tr>
       </table>
+      ${actionBarHtml}
+      ${recapHtml}
       <p style="margin:24px 0 0;color:${BRAND.muted};font-family:${FONT_STACK};font-size:13px;line-height:1.65;">This is an automated rough estimate, not a formal quotation. A lead engineer will review your parameters and follow up with a binding quote, availability, and next steps.</p>
     `,
   });
 }
 
-export function leadNotifyHtml({ leadId, email, phone, project, company, estimate, payload }) {
+export function clientEstimateText({
+  project,
+  area,
+  complexity,
+  estimate,
+  payload,
+  company,
+  email,
+  phone,
+  editUrl,
+  isRevision = false,
+  previousEstimate,
+} = {}) {
+  const model = buildClientEstimateModel({
+    project,
+    area,
+    complexity,
+    estimate,
+    payload,
+    company,
+    email,
+    phone,
+    editUrl,
+    isRevision,
+    previousEstimate,
+  });
+
+  const heading = model.isRevision
+    ? '3D SCAN METRICS — YOUR UPDATED SCOPING ESTIMATE'
+    : '3D SCAN METRICS — YOUR INDICATIVE SCOPING ESTIMATE';
+
+  const lines = [
+    heading,
+    '='.repeat(heading.length),
+    '',
+    'ESTIMATE SUMMARY',
+    `Project:          ${model.projectName || '—'}`,
+    `Site Size / Area: ${model.siteAreaText || '—'}`,
+    `Complexity:       ${model.complexityText || '—'}`,
+  ];
+
+  if (model.siteLocation) {
+    lines.push(`Site Location:    ${model.siteLocation}`);
+  }
+  if (model.formattedDeliverables.length > 0) {
+    lines.push(`Deliverables:     ${model.formattedDeliverables.join(', ')}`);
+  }
+  lines.push(`Indicative Range: ${model.estimateStr || '—'}`);
+  if (model.showPreviousEstimate) {
+    lines.push(`Previous Range:   ${model.previousEstimateStr}`);
+  }
+
+  lines.push('', 'NEXT STEPS', `Reply to confirm or ask a question: ${ENGINEER_EMAIL}`);
+  if (model.safeEditUrl) {
+    lines.push(
+      `Edit Your Answers (active for 7 days): ${model.safeEditUrl}`,
+      'Need to adjust your area, deliverables, or dates? Your edit link stays active for 7 days while our engineer reviews your request.'
+    );
+  }
+
+  if (model.hasPayload) {
+    lines.push(
+      '',
+      model.isRevision ? 'YOUR UPDATED QUESTIONNAIRE' : 'YOUR SUBMITTED QUESTIONNAIRE',
+      '----------------------------'
+    );
+    for (const section of model.recapSections) {
+      lines.push('', `${section.number}. ${section.title.toUpperCase()}`);
+      for (const row of section.rows) {
+        lines.push(`- ${row.label}: ${row.text}`);
+      }
+    }
+  }
+
+  lines.push(
+    '',
+    '---',
+    'This is an automated rough estimate, not a formal quotation. A lead engineer will review your parameters and follow up with a binding quote, availability, and next steps.',
+    '3D Scan Metrics · South Africa · https://www.3dscanmetrics.co.za'
+  );
+
+  return lines.join('\n');
+}
+
+export function leadNotifyHtml({
+  leadId,
+  email,
+  phone,
+  project,
+  company,
+  estimate,
+  payload,
+  isRevision = false,
+  previousEstimate,
+  changes,
+} = {}) {
   const model = buildLeadModel({ leadId, email, phone, project, company, estimate, payload });
+  const revision = Boolean(isRevision);
+  const previousEstStr = cleanStr(previousEstimate);
+  const showPreviousEstimate = Boolean(revision && previousEstStr && previousEstStr !== model.estimateStr);
+  const normalizedChanges = normalizeLeadChanges(changes, {
+    includeEstimateChange: showPreviousEstimate,
+    previousEstimate: previousEstStr,
+    currentEstimate: model.estimateStr,
+  });
 
   const summaryRows = [
     summaryRow('Contact Person', model.contactName || '—'),
@@ -168,19 +326,26 @@ export function leadNotifyHtml({ leadId, email, phone, project, company, estimat
     ),
   ].join('');
 
+  const previousRangeHtml = showPreviousEstimate
+    ? `<p style="margin:6px 0 0;color:${BRAND.muted};font-family:${FONT_STACK};font-size:13px;line-height:1.5;">Previous range: <span style="text-decoration:line-through;">${escapeHtml(previousEstStr)}</span></p>`
+    : '';
+
   const actionButtons = renderActionBar(model);
+  const changesCard = revision ? renderChangesCard(normalizedChanges) : '';
   const sectionTables = model.sections.map((section) => renderSectionTable(section)).join('');
 
   const preheaderParts = [
-    model.projectName || 'New estimate lead',
+    model.projectName || (revision ? 'Updated estimate lead' : 'New estimate lead'),
     model.companyName || model.contactName || model.clientEmail,
     model.estimateStr,
   ].filter(Boolean);
 
   return emailDocument({
-    preheader: escapeHtml(`New instant estimate lead: ${preheaderParts.join(' · ')}`),
-    title: 'New Instant Estimate Lead',
-    eyebrow: 'MetricsCRM notification',
+    preheader: escapeHtml(
+      `${revision ? 'Lead updated by client' : 'New instant estimate lead'}: ${preheaderParts.join(' · ')}`
+    ),
+    title: revision ? 'Lead Updated by Client' : 'New Instant Estimate Lead',
+    eyebrow: revision ? 'MetricsCRM revision alert' : 'MetricsCRM notification',
     content: `
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:separate;background:${BRAND.background};border:1px solid ${BRAND.border};border-left:5px solid ${BRAND.red};border-radius:10px;">
         <tr>
@@ -191,6 +356,7 @@ export function leadNotifyHtml({ leadId, email, phone, project, company, estimat
                 <td colspan="2" style="padding:18px 0 0;border-top:1px solid ${BRAND.border};">
                   <p style="margin:0 0 5px;color:${BRAND.orangeText};font-family:${FONT_STACK};font-size:11px;font-weight:700;letter-spacing:1px;line-height:1.4;text-transform:uppercase;">Indicative range</p>
                   <p style="margin:0;color:${BRAND.red};font-family:${FONT_STACK};font-size:24px;font-weight:700;line-height:1.3;">${escapeHtml(model.estimateStr) || '—'}</p>
+                  ${previousRangeHtml}
                 </td>
               </tr>
             </table>
@@ -198,18 +364,45 @@ export function leadNotifyHtml({ leadId, email, phone, project, company, estimat
         </tr>
       </table>
       ${actionButtons}
-      <p style="margin:26px 0 12px;color:${BRAND.navy};font-family:${FONT_STACK};font-size:15px;font-weight:700;line-height:1.4;">Submitted questionnaire</p>
+      ${changesCard}
+      <p style="margin:26px 0 12px;color:${BRAND.navy};font-family:${FONT_STACK};font-size:15px;font-weight:700;line-height:1.4;">${
+        revision ? 'Updated questionnaire' : 'Submitted questionnaire'
+      }</p>
       ${sectionTables}
       <p style="margin:20px 0 0;color:${BRAND.muted};font-family:${FONT_STACK};font-size:13px;line-height:1.6;">Open MetricsCRM (Worker <strong style="color:${BRAND.navy};">crm-admin</strong>) to edit the questionnaire and issue a formal quote.</p>
     `,
   });
 }
 
-export function leadNotifyText({ leadId, email, phone, project, company, estimate, payload }) {
+export function leadNotifyText({
+  leadId,
+  email,
+  phone,
+  project,
+  company,
+  estimate,
+  payload,
+  isRevision = false,
+  previousEstimate,
+  changes,
+} = {}) {
   const model = buildLeadModel({ leadId, email, phone, project, company, estimate, payload });
+  const revision = Boolean(isRevision);
+  const previousEstStr = cleanStr(previousEstimate);
+  const showPreviousEstimate = Boolean(revision && previousEstStr && previousEstStr !== model.estimateStr);
+  const normalizedChanges = normalizeLeadChanges(changes, {
+    includeEstimateChange: showPreviousEstimate,
+    previousEstimate: previousEstStr,
+    currentEstimate: model.estimateStr,
+  });
+
+  const heading = revision
+    ? '3D SCAN METRICS — LEAD UPDATED BY CLIENT'
+    : '3D SCAN METRICS — NEW INSTANT ESTIMATE LEAD';
+
   const lines = [
-    '3D SCAN METRICS — NEW INSTANT ESTIMATE LEAD',
-    '==========================================',
+    heading,
+    '='.repeat(heading.length),
     '',
     'LEAD SUMMARY',
     `Contact Person: ${model.contactName || '—'}`,
@@ -220,10 +413,28 @@ export function leadNotifyText({ leadId, email, phone, project, company, estimat
     `Site Location:  ${model.siteLocation || '—'}`,
     `Lead ID:        ${model.leadIdStr || '—'}`,
     `Indicative Est: ${model.estimateStr || '—'}`,
-    '',
-    'SUBMITTED QUESTIONNAIRE',
-    '-----------------------',
   ];
+
+  if (showPreviousEstimate) {
+    lines.push(`Previous Est:   ${previousEstStr}`);
+  }
+
+  if (revision) {
+    lines.push('', 'CHANGES MADE BY CLIENT', '----------------------');
+    if (normalizedChanges.length > 0) {
+      for (const change of normalizedChanges) {
+        lines.push(`- ${change.label}: ${change.from} -> ${change.to}`);
+      }
+    } else {
+      lines.push('- No field values changed (client re-confirmed their scope).');
+    }
+  }
+
+  lines.push(
+    '',
+    revision ? 'UPDATED QUESTIONNAIRE' : 'SUBMITTED QUESTIONNAIRE',
+    '-----------------------'
+  );
 
   for (const section of model.sections) {
     lines.push('', `${section.number}. ${section.title.toUpperCase()}`);
@@ -241,8 +452,158 @@ export function leadNotifyText({ leadId, email, phone, project, company, estimat
   return lines.join('\n');
 }
 
+export function computeLeadChanges(oldPayload, newPayload, oldEstimate, newEstimate) {
+  const oldP = isPlainObject(oldPayload) ? oldPayload : {};
+  const newP = isPlainObject(newPayload) ? newPayload : {};
+  const changes = [];
+
+  const pushIfChanged = (label, fromVal, toVal) => {
+    const fromStr = cleanStr(fromVal) || 'Not specified';
+    const toStr = cleanStr(toVal) || 'Not specified';
+    if (fromStr !== toStr) {
+      changes.push({ label, from: fromStr, to: toStr });
+    }
+  };
+
+  const oldEst = cleanStr(oldEstimate);
+  const newEst = cleanStr(newEstimate);
+  if (oldEst !== newEst && (oldEst || newEst)) {
+    changes.push({
+      label: 'Estimate Range',
+      from: oldEst || 'Not specified',
+      to: newEst || 'Not specified',
+    });
+  }
+
+  pushIfChanged('Project Name', oldP.project, newP.project);
+  pushIfChanged('Contact Person', oldP.contact_name || oldP.contact, newP.contact_name || newP.contact);
+  pushIfChanged('Company', oldP.company, newP.company);
+  pushIfChanged('Email', oldP.email, newP.email);
+  pushIfChanged('Phone', oldP.phone, newP.phone);
+  pushIfChanged('Site Location', oldP.location || oldP.site_location, newP.location || newP.site_location);
+  pushIfChanged('Project Purpose', oldP.purpose, newP.purpose);
+  pushIfChanged('Facility / Complexity', oldP.complexity, newP.complexity);
+  pushIfChanged('Site Size / Area', formatSiteArea(oldP), formatSiteArea(newP));
+  pushIfChanged(
+    'Reference / Drawings Link',
+    cleanStr(oldP.reference) || 'None provided',
+    cleanStr(newP.reference) || 'None provided'
+  );
+  pushIfChanged('Site Access', oldP.access, newP.access);
+  pushIfChanged('Safety / PPE Requirements', oldP.safety, newP.safety);
+  pushIfChanged('Power & Lighting', oldP.power, newP.power);
+  pushIfChanged('Accuracy Requirement', oldP.accuracy, newP.accuracy);
+
+  const oldDelivCodes = normalizeDeliverableCodes(oldP.deliverables);
+  const newDelivCodes = normalizeDeliverableCodes(newP.deliverables);
+  const oldHasBim = oldDelivCodes.includes('bim');
+  const newHasBim = newDelivCodes.includes('bim');
+  const oldRawLod = cleanStr(oldP.bimLevel || oldP.lod);
+  const newRawLod = cleanStr(newP.bimLevel || newP.lod);
+
+  if (oldDelivCodes.join('|') !== newDelivCodes.join('|')) {
+    const oldDelivText =
+      oldDelivCodes.length > 0
+        ? oldDelivCodes.map((d) => formatDeliverable(d, oldRawLod || '300')).join(', ')
+        : 'Not specified';
+    const newDelivText =
+      newDelivCodes.length > 0
+        ? newDelivCodes.map((d) => formatDeliverable(d, newRawLod || '300')).join(', ')
+        : 'Not specified';
+    changes.push({ label: 'Deliverables', from: oldDelivText, to: newDelivText });
+  }
+
+  if (oldHasBim || newHasBim || oldRawLod || newRawLod) {
+    const oldLodText = oldHasBim || oldRawLod ? formatBimLod(oldRawLod || '300') : 'Not specified';
+    const newLodText = newHasBim || newRawLod ? formatBimLod(newRawLod || '300') : 'Not specified';
+    if (oldLodText !== newLodText) {
+      changes.push({ label: 'BIM Level of Development', from: oldLodText, to: newLodText });
+    }
+  }
+
+  const oldSystems = normalizeSystemsList(oldP.systems);
+  const newSystems = normalizeSystemsList(newP.systems);
+  if (oldSystems.key !== newSystems.key) {
+    changes.push({
+      label: 'BIM Systems to Model',
+      from: oldSystems.display || 'Not specified',
+      to: newSystems.display || 'Not specified',
+    });
+  }
+
+  pushIfChanged('Target Mobilisation Date', formatDateValue(oldP.dateMob), formatDateValue(newP.dateMob));
+  pushIfChanged('Target Delivery Date', formatDateValue(oldP.dateDue), formatDateValue(newP.dateDue));
+
+  return changes;
+}
+
+function buildClientEstimateModel({
+  project,
+  area,
+  complexity,
+  estimate,
+  payload,
+  company,
+  email,
+  phone,
+  editUrl,
+  isRevision,
+  previousEstimate,
+}) {
+  const hasPayload = Boolean(isPlainObject(payload) && Object.keys(payload).length > 0);
+  const mergedPayload = hasPayload
+    ? {
+        area,
+        complexity,
+        ...payload,
+      }
+    : {
+        area,
+        complexity,
+      };
+
+  const leadModel = buildLeadModel({
+    email,
+    phone,
+    project,
+    company,
+    estimate,
+    payload: mergedPayload,
+  });
+
+  const siteAreaText = formatSiteArea(mergedPayload);
+  const complexityText = cleanStr(mergedPayload.complexity || complexity) || 'Not specified';
+  const previousEstimateStr = cleanStr(previousEstimate);
+  const revision = Boolean(isRevision);
+  const showPreviousEstimate = Boolean(
+    revision && previousEstimateStr && previousEstimateStr !== leadModel.estimateStr
+  );
+  const safeEditUrl = parseSafeHttpUrl(editUrl);
+  const clientReplyMailto = buildClientReplyMailto({
+    projectName: leadModel.projectName,
+    estimateStr: leadModel.estimateStr,
+    isRevision: revision,
+  });
+
+  return {
+    projectName: leadModel.projectName,
+    estimateStr: leadModel.estimateStr,
+    siteAreaText,
+    complexityText,
+    siteLocation: leadModel.siteLocation,
+    formattedDeliverables: leadModel.formattedDeliverables,
+    hasPayload,
+    recapSections: leadModel.sections.filter((section) => section.number <= 4),
+    isRevision: revision,
+    previousEstimateStr,
+    showPreviousEstimate,
+    safeEditUrl,
+    clientReplyMailto,
+  };
+}
+
 function buildLeadModel({ leadId, email, phone, project, company, estimate, payload }) {
-  const p = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
+  const p = isPlainObject(payload) ? payload : {};
 
   const contactName = cleanStr(p.contact_name || p.contact);
   const companyName = cleanStr(company || p.company);
@@ -356,8 +717,48 @@ function buildLeadModel({ leadId, email, phone, project, company, estimate, payl
     leadIdStr,
     estimateStr,
     replyMailtoUrl,
+    formattedDeliverables,
     sections,
   };
+}
+
+function renderClientActionBar(model) {
+  const replyBtn = `<table role="presentation" cellspacing="0" cellpadding="0" border="0" style="display:inline-table;vertical-align:top;margin:0 10px 8px 0;border-collapse:separate;">
+      <tr>
+        <td align="center" bgcolor="${BRAND.ctaRed}" style="background-color:${BRAND.ctaRed};border:1px solid ${BRAND.ctaRed};border-radius:8px;mso-padding-alt:12px 20px;">
+          <a href="${escapeHtml(model.clientReplyMailto)}" style="display:inline-block;padding:12px 20px;background-color:${BRAND.ctaRed};border:1px solid ${BRAND.ctaRed};border-radius:7px;color:${BRAND.white};font-family:${FONT_STACK};font-size:14px;font-weight:700;line-height:1.2;text-decoration:none;">Reply to Confirm or Ask a Question</a>
+        </td>
+      </tr>
+    </table>`;
+
+  const editBtn = model.safeEditUrl
+    ? `<table role="presentation" cellspacing="0" cellpadding="0" border="0" style="display:inline-table;vertical-align:top;margin:0 0 8px 0;border-collapse:separate;">
+        <tr>
+          <td align="center" bgcolor="${BRAND.white}" style="background-color:${BRAND.white};border:1px solid #cbd5e1;border-radius:8px;mso-padding-alt:12px 18px;">
+            <a href="${escapeHtml(model.safeEditUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:12px 18px;background-color:${BRAND.white};border:1px solid ${BRAND.white};border-radius:7px;color:${BRAND.navy};font-family:${FONT_STACK};font-size:14px;font-weight:700;line-height:1.2;text-decoration:none;">Edit Your Answers</a>
+          </td>
+        </tr>
+      </table>`
+    : '';
+
+  const msoBoth = Boolean(editBtn);
+  const helperNote = model.safeEditUrl
+    ? `<p style="margin:6px 0 0;color:${BRAND.muted};font-family:${FONT_STACK};font-size:12px;line-height:1.55;">Need to adjust your area, deliverables, or dates? Your edit link stays active for 7 days while our engineer reviews your request.</p>`
+    : '';
+
+  return `
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:18px 0 6px;border-collapse:collapse;">
+        <tr>
+          <td align="left" style="padding:0;">
+            ${msoBoth ? '<!--[if mso]><table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr><td valign="top" style="padding-right:10px;"><![endif]-->' : ''}
+            ${replyBtn}
+            ${msoBoth ? '<!--[if mso]></td><td valign="top"><![endif]-->' : ''}
+            ${editBtn}
+            ${msoBoth ? '<!--[if mso]></td></tr></table><![endif]-->' : ''}
+            ${helperNote}
+          </td>
+        </tr>
+      </table>`;
 }
 
 function renderActionBar(model) {
@@ -404,6 +805,40 @@ function renderActionBar(model) {
       </table>`;
 }
 
+function renderChangesCard(changes) {
+  const rowsHtml =
+    changes.length > 0
+      ? changes
+          .map((change, idx) => {
+            const isLast = idx === changes.length - 1;
+            const borderStyle = isLast ? '' : `border-bottom:1px solid ${BRAND.diffDivider};`;
+            return `
+        <tr>
+          <td width="38%" valign="top" style="width:38%;padding:10px 14px 10px 16px;${borderStyle}color:${BRAND.muted};font-family:${FONT_STACK};font-size:13px;font-weight:600;line-height:1.5;">${escapeHtml(change.label)}</td>
+          <td width="62%" valign="top" style="width:62%;padding:10px 16px 10px 0;${borderStyle}color:${BRAND.navy};font-family:${FONT_STACK};font-size:13px;line-height:1.5;word-break:break-word;">
+            <span style="color:${BRAND.muted};text-decoration:line-through;">${escapeHtml(change.from)}</span>
+            <span style="color:${BRAND.orangeText};font-weight:700;"> &rarr; </span>
+            <strong style="color:${BRAND.navy};">${escapeHtml(change.to)}</strong>
+          </td>
+        </tr>`;
+          })
+          .join('')
+      : `
+        <tr>
+          <td colspan="2" style="padding:12px 16px;color:${BRAND.muted};font-family:${FONT_STACK};font-size:13px;line-height:1.5;">No field values changed (client re-confirmed their scope).</td>
+        </tr>`;
+
+  return `
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:20px 0 6px;border-collapse:separate;background:${BRAND.diffBackground};border:1px solid ${BRAND.diffBorder};border-left:5px solid ${BRAND.orange};border-radius:10px;">
+        <tr>
+          <td colspan="2" style="padding:11px 16px;border-bottom:1px solid ${BRAND.diffBorder};">
+            <p style="margin:0;color:${BRAND.orangeText};font-family:${FONT_STACK};font-size:12px;font-weight:700;letter-spacing:0.8px;line-height:1.4;text-transform:uppercase;">Changes Made by Client</p>
+          </td>
+        </tr>
+        ${rowsHtml}
+      </table>`;
+}
+
 function renderSectionTable(section) {
   const rowsHtml = section.rows
     .map((row, idx) => {
@@ -427,6 +862,35 @@ function renderSectionTable(section) {
         </tr>
         ${rowsHtml}
       </table>`;
+}
+
+function buildClientReplyMailto({ projectName, estimateStr, isRevision }) {
+  const safeProj = collapseInline(projectName || 'My Project', 110) || 'My Project';
+  const safeEst = collapseInline(estimateStr, 60);
+  const prefix = isRevision ? 'Updated' : 'Indicative';
+
+  const subject = `Re: ${prefix} Scoping Estimate - ${safeProj}`;
+  const estClause = safeEst ? ` (indicative range: ${safeEst})` : '';
+  const body = [
+    'Hi Isaiah,',
+    '',
+    `Regarding my 3D laser scanning estimate for ${safeProj}${estClause}:`,
+    '',
+    'I would like to confirm my project scope / ask a question:',
+    '',
+  ].join('\r\n');
+
+  const url = `mailto:${ENGINEER_EMAIL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  if (url.length <= 1800) return url;
+
+  const fallbackSubject = `Re: ${prefix} Scoping Estimate`;
+  const fallbackBody = [
+    'Hi Isaiah,',
+    '',
+    'Regarding my 3D laser scanning estimate, I would like to confirm my project scope or ask a question:',
+    '',
+  ].join('\r\n');
+  return `mailto:${ENGINEER_EMAIL}?subject=${encodeURIComponent(fallbackSubject)}&body=${encodeURIComponent(fallbackBody)}`;
 }
 
 function buildReplyMailto({ email, contactName, projectName, estimateStr }) {
@@ -463,6 +927,55 @@ function buildReplyMailto({ email, contactName, projectName, estimateStr }) {
     '3D Scan Metrics',
   ].join('\r\n');
   return `mailto:${email}?subject=${encodeURIComponent(fallbackSubject)}&body=${encodeURIComponent(fallbackBody)}`;
+}
+
+function normalizeLeadChanges(changes, { includeEstimateChange, previousEstimate, currentEstimate }) {
+  const items = [];
+  if (Array.isArray(changes)) {
+    for (const item of changes) {
+      if (!item || typeof item !== 'object') continue;
+      const label = cleanStr(item.label);
+      if (!label) continue;
+      items.push({
+        label,
+        from: cleanStr(item.from) || 'Not specified',
+        to: cleanStr(item.to) || 'Not specified',
+      });
+    }
+  }
+
+  const hasEstimateRow = items.some((item) => item.label.toLowerCase() === 'estimate range');
+  if (includeEstimateChange && !hasEstimateRow) {
+    items.unshift({
+      label: 'Estimate Range',
+      from: cleanStr(previousEstimate) || 'Not specified',
+      to: cleanStr(currentEstimate) || 'Not specified',
+    });
+  }
+
+  return items;
+}
+
+function normalizeDeliverableCodes(deliverables) {
+  if (!Array.isArray(deliverables)) return [];
+  const unique = Array.from(new Set(deliverables.map((d) => cleanStr(d)).filter(Boolean)));
+  return unique.sort((a, b) => {
+    const idxA = DELIVERABLE_ORDER.indexOf(a);
+    const idxB = DELIVERABLE_ORDER.indexOf(b);
+    if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+    if (idxA !== -1) return -1;
+    if (idxB !== -1) return 1;
+    return a.localeCompare(b);
+  });
+}
+
+function normalizeSystemsList(systems) {
+  const formatted = Array.from(new Set(formatSystems(systems)));
+  const sorted = [...formatted].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+  return {
+    key: sorted.map((s) => s.toLowerCase()).join('|'),
+    display: sorted.join(', '),
+  };
 }
 
 function formatSiteArea(p) {
@@ -588,7 +1101,7 @@ function formatKeyLabel(key) {
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
-function parseSafeHttpUrl(raw) {
+export function parseSafeHttpUrl(raw) {
   const trimmed = cleanStr(raw);
   if (!trimmed || !/^https?:\/\//i.test(trimmed) || /[\s<>"']/.test(trimmed)) {
     return null;
@@ -620,6 +1133,10 @@ function sanitizeTel(raw) {
   const digits = trimmed.replace(/\D/g, '');
   if (digits.length < 3) return null;
   return `${hasPlus ? '+' : ''}${digits}`;
+}
+
+function isPlainObject(value) {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
 function cleanStr(value) {

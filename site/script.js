@@ -61,6 +61,14 @@
     const calcGrid = document.querySelector('.calc-grid');
     if (calcGrid) {
         const fmt = n => 'R ' + Math.round(n).toLocaleString('en-ZA');
+        const editState = {
+            active: false,
+            leadId: '',
+            token: '',
+            previousEstimate: '',
+            justSaved: false
+        };
+        let freshSubmitted = false;
 
         // Deliverables
         const deliverables = [
@@ -72,6 +80,32 @@
         ];
         let selectedDelivs = new Set(['raw']);
         const delivGrid = document.getElementById('calc-deliv-grid');
+
+        function syncBimRowsVisibility() {
+            const showBim = selectedDelivs.has('bim');
+            const bimRow = document.getElementById('bim-level-row');
+            const bimSystemsRow = document.getElementById('bim-systems-row');
+            if (bimRow) bimRow.style.display = showBim ? 'block' : 'none';
+            if (bimSystemsRow) bimSystemsRow.style.display = showBim ? 'block' : 'none';
+        }
+
+        function markEditDirty() {
+            if (!editState.active || !editState.justSaved) return;
+            editState.justSaved = false;
+            if (nextBtn) {
+                nextBtn.disabled = false;
+                nextBtn.style.opacity = '1';
+                nextBtn.textContent = (currentStep === totalSteps) ? 'Save & Update Estimate' : 'Next Step';
+            }
+            const totalDisplay = document.getElementById('calc-total-display');
+            if (totalDisplay) {
+                totalDisplay.style.color = '';
+                if (currentStep === totalSteps) {
+                    totalDisplay.textContent = 'Ready to save your updated scope';
+                }
+            }
+            renderEditBanner('active', { previousEstimate: editState.previousEstimate });
+        }
         
         deliverables.forEach(d => {
             const card = document.createElement('div');
@@ -93,12 +127,8 @@
                     card.classList.add('selected');
                 }
                 
-                // Toggle BIM level dropdown and systems selection
-                const bimRow = document.getElementById('bim-level-row');
-                const bimSystemsRow = document.getElementById('bim-systems-row');
-                if(bimRow) bimRow.style.display = selectedDelivs.has('bim') ? 'block' : 'none';
-                if(bimSystemsRow) bimSystemsRow.style.display = selectedDelivs.has('bim') ? 'block' : 'none';
-                
+                syncBimRowsVisibility();
+                markEditDirty();
                 recalc();
             });
             delivGrid.appendChild(card);
@@ -118,6 +148,7 @@
                         card.classList.remove('selected');
                     }
                 }
+                markEditDirty();
                 recalc();
             });
         });
@@ -127,6 +158,47 @@
         const totalSteps = 5;
         const nextBtn = document.getElementById('wizard-next');
         const prevBtn = document.getElementById('wizard-prev');
+
+        function syncStepTabInteractivity() {
+            document.querySelectorAll('.wizard-step').forEach(stepEl => {
+                const s = parseInt(stepEl.dataset.step, 10);
+                if (editState.active) {
+                    stepEl.classList.add('is-clickable');
+                    stepEl.setAttribute('role', 'button');
+                    stepEl.setAttribute('tabindex', '0');
+                    if (s === currentStep) {
+                        stepEl.setAttribute('aria-current', 'step');
+                    } else {
+                        stepEl.removeAttribute('aria-current');
+                    }
+                } else {
+                    stepEl.classList.remove('is-clickable');
+                    stepEl.removeAttribute('role');
+                    stepEl.removeAttribute('tabindex');
+                    stepEl.removeAttribute('aria-current');
+                }
+            });
+        }
+
+        // Direct step-tab jumping when in Edit Mode
+        document.querySelectorAll('.wizard-step').forEach(stepEl => {
+            const jumpToStep = () => {
+                if (!editState.active) return;
+                const targetStep = parseInt(stepEl.dataset.step, 10);
+                if (!Number.isNaN(targetStep) && targetStep >= 1 && targetStep <= totalSteps) {
+                    currentStep = targetStep;
+                    updateWizardUI();
+                }
+            };
+            stepEl.addEventListener('click', jumpToStep);
+            stepEl.addEventListener('keydown', (e) => {
+                if (!editState.active) return;
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    jumpToStep();
+                }
+            });
+        });
         
         function updateWizardUI() {
             // Update panels
@@ -136,23 +208,39 @@
             
             // Update progress indicators
             document.querySelectorAll('.wizard-step').forEach(step => {
-                const s = parseInt(step.dataset.step);
+                const s = parseInt(step.dataset.step, 10);
                 step.classList.remove('active', 'completed');
                 if (s === currentStep) step.classList.add('active');
                 if (s < currentStep) step.classList.add('completed');
             });
+            syncStepTabInteractivity();
             
             // Update buttons
             if (prevBtn) prevBtn.style.display = (currentStep === 1) ? 'none' : 'inline-block';
             if (nextBtn) {
                 nextBtn.style.display = 'inline-block';
-                nextBtn.textContent = (currentStep === totalSteps) ? 'Get Instant Estimate' : 'Next Step';
+                nextBtn.style.opacity = '1';
+                if (currentStep === totalSteps) {
+                    if (editState.active) {
+                        nextBtn.textContent = editState.justSaved ? 'Updated — Sent to Inbox' : 'Save & Update Estimate';
+                        nextBtn.disabled = editState.justSaved;
+                    } else {
+                        nextBtn.textContent = freshSubmitted ? 'Sent to Inbox' : 'Get Instant Estimate';
+                        nextBtn.disabled = freshSubmitted;
+                    }
+                } else {
+                    nextBtn.textContent = 'Next Step';
+                    nextBtn.disabled = false;
+                }
             }
 
             // Update humanized status in the right panel
             const statusLabel = document.querySelector('.calc-readout-label');
             const totalDisplay = document.getElementById('calc-total-display');
             if (statusLabel && totalDisplay) {
+                if (!(editState.active && editState.justSaved && currentStep === totalSteps) && !(freshSubmitted && currentStep === totalSteps)) {
+                    totalDisplay.style.color = '';
+                }
                 if (currentStep === 1) {
                     statusLabel.textContent = "Step 1 of 5";
                     totalDisplay.textContent = "Analyzing project scope & environment...";
@@ -166,10 +254,187 @@
                     statusLabel.textContent = "Step 4 of 5";
                     totalDisplay.textContent = "Configuring technical deliverables...";
                 } else if (currentStep === 5) {
-                    statusLabel.textContent = "Final Step";
-                    totalDisplay.textContent = "Your estimation is ready";
+                    statusLabel.textContent = editState.active ? "Final Step · Edit Mode" : "Final Step";
+                    if (editState.active && editState.justSaved) {
+                        totalDisplay.textContent = editState.previousEstimate
+                            ? `Estimate Updated! Check your inbox for your revised scoping breakdown (${editState.previousEstimate}).`
+                            : 'Estimate Updated! Check your inbox for your revised scoping breakdown.';
+                        totalDisplay.style.color = '#047857';
+                    } else if (!freshSubmitted) {
+                        totalDisplay.textContent = editState.active ? "Ready to save your updated scope" : "Your estimation is ready";
+                    }
                 }
             }
+        }
+
+        // Edit Mode Banner Renderer (safe DOM construction only — never innerHTML with user/server data)
+        function removeEditBanner() {
+            const existing = calcGrid.querySelector('.edit-mode-banner');
+            if (existing) existing.remove();
+        }
+
+        function ensureEditBanner() {
+            const calcPanel = calcGrid.querySelector('.calc-panel');
+            if (!calcPanel) return null;
+            let banner = calcPanel.querySelector('.edit-mode-banner');
+            if (!banner) {
+                banner = document.createElement('div');
+                banner.className = 'edit-mode-banner';
+                banner.setAttribute('role', 'status');
+                banner.setAttribute('aria-live', 'polite');
+                const wizardProgress = calcPanel.querySelector('.wizard-progress');
+                if (wizardProgress) {
+                    calcPanel.insertBefore(banner, wizardProgress);
+                } else {
+                    calcPanel.prepend(banner);
+                }
+            }
+            return banner;
+        }
+
+        function renderEditBanner(mode, opts = {}) {
+            const banner = ensureEditBanner();
+            if (!banner) return;
+
+            banner.className = `edit-mode-banner edit-mode-banner--${mode}`;
+            banner.replaceChildren();
+
+            const header = document.createElement('div');
+            header.className = 'edit-mode-banner-header';
+
+            const badge = document.createElement('span');
+            badge.className = 'edit-mode-badge';
+
+            const title = document.createElement('p');
+            title.className = 'edit-mode-title';
+
+            const copy = document.createElement('p');
+            copy.className = 'edit-mode-copy';
+
+            if (mode === 'loading') {
+                const spinner = document.createElement('span');
+                spinner.className = 'edit-mode-spinner';
+                spinner.setAttribute('aria-hidden', 'true');
+                badge.appendChild(spinner);
+                badge.appendChild(document.createTextNode('Loading'));
+
+                title.textContent = 'Loading your saved scoping questionnaire...';
+                copy.textContent = 'Retrieving your saved project details securely.';
+
+                header.appendChild(badge);
+                header.appendChild(title);
+                banner.appendChild(header);
+                banner.appendChild(copy);
+                return;
+            }
+
+            if (mode === 'active') {
+                badge.textContent = 'Edit Mode';
+                title.textContent = 'Editing Saved Scoping Questionnaire';
+
+                if (opts.previousEstimate) {
+                    copy.appendChild(document.createTextNode('Current indicative range: '));
+                    const estStrong = document.createElement('strong');
+                    estStrong.textContent = opts.previousEstimate;
+                    copy.appendChild(estStrong);
+                    copy.appendChild(document.createTextNode('. Update any step below, then click '));
+                } else {
+                    copy.appendChild(document.createTextNode('Update any step below, then click '));
+                }
+                const ctaStrong = document.createElement('strong');
+                ctaStrong.textContent = 'Save & Update Estimate';
+                copy.appendChild(ctaStrong);
+                copy.appendChild(document.createTextNode(' on Step 5.'));
+
+                const hint = document.createElement('p');
+                hint.className = 'edit-mode-hint';
+                const hintIcon = document.createElement('i');
+                hintIcon.className = 'ph ph-cursor-click';
+                hintIcon.setAttribute('aria-hidden', 'true');
+                hint.appendChild(hintIcon);
+                hint.appendChild(document.createTextNode('Tip: Click any step tab below to jump straight to that section.'));
+
+                header.appendChild(badge);
+                header.appendChild(title);
+                banner.appendChild(header);
+                banner.appendChild(copy);
+                banner.appendChild(hint);
+                return;
+            }
+
+            if (mode === 'success') {
+                badge.textContent = 'Estimate Updated';
+                title.textContent = 'Scoping Questionnaire Updated';
+
+                if (opts.estimate) {
+                    copy.appendChild(document.createTextNode('Your revised indicative range ('));
+                    const estStrong = document.createElement('strong');
+                    estStrong.textContent = opts.estimate;
+                    copy.appendChild(estStrong);
+                    copy.appendChild(document.createTextNode(') has been emailed to you. Need further changes? Edit any step below and save again.'));
+                } else {
+                    copy.textContent = 'Your revised scoping breakdown has been emailed to you. Need further changes? Edit any step below and save again.';
+                }
+
+                header.appendChild(badge);
+                header.appendChild(title);
+                banner.appendChild(header);
+                banner.appendChild(copy);
+                return;
+            }
+
+            // Warning / Locked / Error state
+            badge.textContent = opts.badge || (opts.locked ? 'Locked for Quoting' : 'Link Unavailable');
+            title.textContent = opts.title || (opts.locked ? 'This Scoping Questionnaire Is Locked' : 'Unable to Load Saved Questionnaire');
+            copy.textContent = opts.message || (opts.locked
+                ? 'Our engineering team is already reviewing or preparing a formal quotation for this project, so online edits are closed.'
+                : 'This edit link is invalid or has expired. You can start a fresh estimate below or email our engineering team directly.');
+
+            header.appendChild(badge);
+            header.appendChild(title);
+            banner.appendChild(header);
+            banner.appendChild(copy);
+
+            if (opts.project || opts.estimate) {
+                const meta = document.createElement('p');
+                meta.className = 'edit-mode-hint';
+                const parts = [];
+                if (opts.project) parts.push(`Project: ${opts.project}`);
+                if (opts.estimate) parts.push(`Last indicative range: ${opts.estimate}`);
+                meta.textContent = parts.join(' • ');
+                banner.appendChild(meta);
+            }
+
+            const actions = document.createElement('div');
+            actions.className = 'edit-mode-actions';
+
+            const mailLink = document.createElement('a');
+            mailLink.className = 'edit-banner-btn-primary';
+            mailLink.href = 'mailto:isaiah@3dscanmetrics.co.za';
+            const mailIcon = document.createElement('i');
+            mailIcon.className = 'ph ph-envelope-simple';
+            mailIcon.setAttribute('aria-hidden', 'true');
+            mailLink.appendChild(mailIcon);
+            mailLink.appendChild(document.createTextNode('Email Our Engineer'));
+
+            const dismissBtn = document.createElement('button');
+            dismissBtn.type = 'button';
+            dismissBtn.className = 'edit-banner-btn-secondary';
+            dismissBtn.textContent = 'Dismiss & Start Fresh';
+            dismissBtn.addEventListener('click', () => {
+                editState.active = false;
+                editState.leadId = '';
+                editState.token = '';
+                editState.previousEstimate = '';
+                editState.justSaved = false;
+                freshSubmitted = false;
+                removeEditBanner();
+                updateWizardUI();
+            });
+
+            actions.appendChild(mailLink);
+            actions.appendChild(dismissBtn);
+            banner.appendChild(actions);
         }
 
         // Field Format & Mandatory Validation Logic
@@ -203,7 +468,7 @@
         }
 
         // Real-time input listeners to clear errors on typing/selection
-        ['q-company', 'q-contact', 'q-phone', 'q-email', 'q-project', 'q-location', 'q-date-mob', 'q-date-due'].forEach(id => {
+        ['calc-area', 'q-company', 'q-contact', 'q-phone', 'q-email', 'q-project', 'q-location', 'q-date-mob', 'q-date-due'].forEach(id => {
             const el = document.getElementById(id);
             if (el) {
                 const eventName = (el.type === 'date') ? 'change' : 'input';
@@ -213,7 +478,8 @@
             }
         });
 
-        function validateStep(step) {
+        function validateStep(step, options = {}) {
+            const shouldFocus = options.focus !== false;
             let isValid = true;
             let firstInvalidEl = null;
 
@@ -305,7 +571,7 @@
                 }
             }
 
-            if (!isValid && firstInvalidEl) {
+            if (!isValid && shouldFocus && firstInvalidEl) {
                 firstInvalidEl.focus();
             }
 
@@ -315,21 +581,36 @@
         if(nextBtn && prevBtn) {
             nextBtn.addEventListener('click', async (e) => {
                 e.preventDefault();
-                
-                // Form Validation on current step
-                if (!validateStep(currentStep)) return;
 
                 if (currentStep < totalSteps) {
+                    if (!validateStep(currentStep)) return;
                     currentStep++;
                     updateWizardUI();
                 } else if (currentStep === totalSteps) {
-                    nextBtn.textContent = 'Calculating Estimate...';
+                    if (editState.active) {
+                        for (const stepToCheck of [1, 2, 5]) {
+                            if (!validateStep(stepToCheck, { focus: false })) {
+                                if (currentStep !== stepToCheck) {
+                                    currentStep = stepToCheck;
+                                    updateWizardUI();
+                                }
+                                validateStep(stepToCheck, { focus: true });
+                                return;
+                            }
+                        }
+                    } else {
+                        if (!validateStep(currentStep)) return;
+                    }
+
+                    const isEditSubmission = editState.active;
+                    nextBtn.textContent = isEditSubmission ? 'Saving Updates...' : 'Calculating Estimate...';
                     nextBtn.style.opacity = '0.7';
                     nextBtn.disabled = true;
                     
                     const totalDisplay = document.getElementById('calc-total-display');
                     if (totalDisplay) {
-                        totalDisplay.textContent = "Sending to server...";
+                        totalDisplay.style.color = '';
+                        totalDisplay.textContent = isEditSubmission ? 'Updating your scoping estimate...' : 'Sending to server...';
                     }
 
                     // Gather all inputs
@@ -375,33 +656,102 @@
                     };
 
                     try {
+                        const requestBody = isEditSubmission
+                            ? { leadId: editState.leadId, token: editState.token, ...payload }
+                            : payload;
+
                         const res = await fetch('/api/quote', {
-                            method: 'POST',
+                            method: isEditSubmission ? 'PUT' : 'POST',
                             headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify(payload)
+                            body: JSON.stringify(requestBody)
                         });
 
                         const result = await res.json().catch(() => ({}));
+
+                        if (isEditSubmission && (res.status === 409 || result.locked)) {
+                            editState.active = false;
+                            editState.leadId = '';
+                            editState.token = '';
+                            editState.justSaved = false;
+                            syncStepTabInteractivity();
+                            renderEditBanner('warning', {
+                                locked: true,
+                                badge: 'Locked for Quoting',
+                                title: 'This Scoping Questionnaire Is Now Locked',
+                                message: result.error || 'Our engineering team has started preparing your formal quotation, so online edits are closed. Please email our engineer directly for any scope changes.',
+                                project: result.project,
+                                estimate: result.estimate
+                            });
+                            if (totalDisplay) {
+                                totalDisplay.textContent = 'This scoping questionnaire is locked while our engineer prepares your quote.';
+                                totalDisplay.style.color = '#c81e1e';
+                            }
+                            nextBtn.textContent = 'Get Instant Estimate';
+                            nextBtn.style.opacity = '1';
+                            nextBtn.disabled = false;
+                            return;
+                        }
+
+                        if (isEditSubmission && (res.status === 401 || res.status === 404)) {
+                            editState.active = false;
+                            editState.leadId = '';
+                            editState.token = '';
+                            editState.justSaved = false;
+                            syncStepTabInteractivity();
+                            renderEditBanner('warning', {
+                                locked: false,
+                                badge: 'Link Expired',
+                                title: 'Edit Link No Longer Valid',
+                                message: result.error || 'This edit link is invalid or has expired. You can dismiss this notice to submit a fresh estimate, or email our engineer directly.'
+                            });
+                            if (totalDisplay) {
+                                totalDisplay.textContent = result.error || 'This edit link is no longer valid.';
+                                totalDisplay.style.color = '#c81e1e';
+                            }
+                            nextBtn.textContent = 'Get Instant Estimate';
+                            nextBtn.style.opacity = '1';
+                            nextBtn.disabled = false;
+                            return;
+                        }
+
                         if (!res.ok) {
                             throw new Error(result.error || 'The quote service is temporarily unavailable.');
                         }
 
-                        if(totalDisplay) {
-                            totalDisplay.textContent = 'Estimate Sent! Please check your email inbox for your detailed scoping breakdown.';
-                            totalDisplay.style.color = '#10b981';
+                        if (isEditSubmission) {
+                            const updatedEstimate = result.estimate || editState.previousEstimate || '';
+                            editState.previousEstimate = updatedEstimate;
+                            editState.justSaved = true;
+
+                            if (totalDisplay) {
+                                totalDisplay.textContent = updatedEstimate
+                                    ? `Estimate Updated! Check your inbox for your revised scoping breakdown (${updatedEstimate}).`
+                                    : 'Estimate Updated! Check your inbox for your revised scoping breakdown.';
+                                totalDisplay.style.color = '#047857';
+                            }
+                            renderEditBanner('success', { estimate: updatedEstimate });
+                            nextBtn.textContent = 'Updated — Sent to Inbox';
+                            nextBtn.style.opacity = '1';
+                            nextBtn.disabled = true;
+                        } else {
+                            freshSubmitted = true;
+                            if (totalDisplay) {
+                                totalDisplay.textContent = 'Estimate Sent! Please check your email inbox for your detailed scoping breakdown.';
+                                totalDisplay.style.color = '#047857';
+                            }
+                            nextBtn.textContent = 'Sent to Inbox';
+                            nextBtn.style.opacity = '1';
+                            nextBtn.disabled = true;
                         }
-                        nextBtn.textContent = 'Sent to Inbox';
-                        nextBtn.style.opacity = '1';
-                        nextBtn.disabled = true;
                     } catch(err) {
                         console.error('Quote submission failed:', err);
                         if (totalDisplay) {
                             totalDisplay.textContent = err instanceof Error
-                                ? `We couldn't submit your estimate: ${err.message} Please try again.`
-                                : "We couldn't submit your estimate. Please try again.";
+                                ? `We couldn't ${isEditSubmission ? 'update' : 'submit'} your estimate: ${err.message} Please try again.`
+                                : `We couldn't ${isEditSubmission ? 'update' : 'submit'} your estimate. Please try again.`;
                             totalDisplay.style.color = '#dc2626';
                         }
-                        nextBtn.textContent = 'Try Again';
+                        nextBtn.textContent = isEditSubmission ? 'Save & Update Estimate' : 'Try Again';
                         nextBtn.style.opacity = '1';
                         nextBtn.disabled = false;
                     }
@@ -460,9 +810,141 @@
             }
         }
 
+        function syncAreaMode(isUnknown) {
+            const areaInput = document.getElementById('calc-area');
+            const areaBucket = document.getElementById('calc-area-bucket');
+            if (!areaInput || !areaBucket) return;
+            if (isUnknown) {
+                areaInput.style.display = 'none';
+                areaInput.removeAttribute('required');
+                areaInput.classList.remove('is-invalid');
+                const errSpan = document.getElementById('err-calc-area');
+                if (errSpan) {
+                    errSpan.textContent = '';
+                    errSpan.style.display = 'none';
+                }
+                areaBucket.style.display = 'block';
+                areaBucket.setAttribute('required', 'true');
+            } else {
+                areaInput.style.display = 'block';
+                areaInput.setAttribute('required', 'true');
+                areaBucket.style.display = 'none';
+                areaBucket.removeAttribute('required');
+            }
+        }
+
+        // Safe prefill helpers for Edit Mode
+        function setSelectValue(id, value) {
+            const el = document.getElementById(id);
+            if (!el || value === undefined || value === null) return;
+            const target = String(value).trim();
+            if (!target) return;
+            const match = Array.from(el.options).find(opt => opt.value === target);
+            if (match) {
+                el.value = match.value;
+            }
+        }
+
+        function setInputValue(id, value) {
+            const el = document.getElementById(id);
+            if (!el || value === undefined || value === null) return;
+            el.value = String(value);
+        }
+
+        function normalizeDateValue(value) {
+            if (value === undefined || value === null) return '';
+            const match = String(value).trim().match(/^(\d{4}-\d{2}-\d{2})/);
+            return match ? match[1] : '';
+        }
+
+        function prefillCalculator(p) {
+            if (!p || typeof p !== 'object') return;
+
+            // Step 1: Scope & Environment
+            setSelectValue('calc-complexity', p.complexity);
+            setSelectValue('q-purpose', p.purpose);
+
+            const unknownToggle = document.getElementById('q-area-unknown');
+            const isUnknown = Boolean(p.areaUnknown);
+            if (unknownToggle) unknownToggle.checked = isUnknown;
+            syncAreaMode(isUnknown);
+
+            if (isUnknown) {
+                const bucketVal = p.areaBucket !== undefined && p.areaBucket !== null
+                    ? String(p.areaBucket)
+                    : (p.area !== undefined && p.area !== null ? String(p.area) : '');
+                setSelectValue('calc-area-bucket', bucketVal);
+            } else if (p.area !== undefined && p.area !== null && String(p.area).trim() !== '') {
+                setInputValue('calc-area', p.area);
+            }
+
+            // Step 2: Logistics, Access & Safety
+            setSelectValue('q-access', p.access);
+            setSelectValue('q-safety', p.safety);
+            setSelectValue('q-power', p.power);
+            const mobDate = normalizeDateValue(p.dateMob);
+            if (mobDate) setInputValue('q-date-mob', mobDate);
+            const dueDate = normalizeDateValue(p.dateDue);
+            if (dueDate) setInputValue('q-date-due', dueDate);
+
+            // Step 3: Accuracy & Survey Control
+            setSelectValue('q-accuracy', p.accuracy);
+            if (p.control) setSelectValue('q-control', p.control);
+
+            // Step 4: Deliverables & BIM Details
+            const validDelivIds = new Set(deliverables.map(d => d.id));
+            const incomingDelivs = Array.isArray(p.deliverables)
+                ? p.deliverables.map(v => String(v).trim().toLowerCase()).filter(v => validDelivIds.has(v))
+                : [];
+            selectedDelivs = new Set(incomingDelivs.length ? incomingDelivs : ['raw']);
+            document.querySelectorAll('.calc-deliv-card').forEach(card => {
+                card.classList.toggle('selected', selectedDelivs.has(card.dataset.id));
+            });
+            syncBimRowsVisibility();
+
+            const rawLod = p.bimLevel ?? p.lod;
+            if (rawLod !== undefined && rawLod !== null && String(rawLod).trim() !== '') {
+                const lodMatch = String(rawLod).match(/(?:^|\D)(100|200|300|400)(?:\D|$)/);
+                setSelectValue('q-bim-level', lodMatch ? lodMatch[1] : String(rawLod).trim());
+            }
+
+            if (Array.isArray(p.systems) && (p.systems.length > 0 || selectedDelivs.has('bim'))) {
+                const sysSet = new Set(p.systems.map(s => String(s).trim().toLowerCase()));
+                document.querySelectorAll('.calc-system-card').forEach(card => {
+                    const cb = card.querySelector('.q-system-checkbox');
+                    if (!cb) return;
+                    const isChecked = sysSet.has(cb.value.toLowerCase());
+                    cb.checked = isChecked;
+                    card.classList.toggle('selected', isChecked);
+                });
+            }
+
+            if (p.reference !== undefined && p.reference !== null) {
+                setInputValue('q-reference', p.reference);
+            }
+
+            // Step 5: Client & Project Details
+            if (p.company !== undefined && p.company !== null) setInputValue('q-company', p.company);
+            const contactName = p.contact ?? p.contact_name;
+            if (contactName !== undefined && contactName !== null) setInputValue('q-contact', contactName);
+            if (p.phone !== undefined && p.phone !== null) setInputValue('q-phone', p.phone);
+            if (p.email !== undefined && p.email !== null) setInputValue('q-email', p.email);
+            if (p.project !== undefined && p.project !== null) setInputValue('q-project', p.project);
+            if (p.location !== undefined && p.location !== null) setInputValue('q-location', p.location);
+
+            recalc();
+        }
+
         // Wire inputs
         document.querySelectorAll('#scoping-form input, #scoping-form select').forEach(inp => {
-            inp.addEventListener('input', recalc);
+            inp.addEventListener('input', () => {
+                markEditDirty();
+                recalc();
+            });
+            inp.addEventListener('change', () => {
+                markEditDirty();
+                recalc();
+            });
         });
 
         // Make date inputs open calendar on click
@@ -475,27 +957,85 @@
         const areaUnknown = document.getElementById('q-area-unknown');
         if(areaUnknown) {
             areaUnknown.addEventListener('change', function() {
-                const areaInput = document.getElementById('calc-area');
-                const areaBucket = document.getElementById('calc-area-bucket');
-                if (this.checked) {
-                    areaInput.style.display = 'none';
-                    areaInput.removeAttribute('required');
-                    areaBucket.style.display = 'block';
-                    areaBucket.setAttribute('required', 'true');
-                } else {
-                    areaInput.style.display = 'block';
-                    areaInput.setAttribute('required', 'true');
-                    areaBucket.style.display = 'none';
-                    areaBucket.removeAttribute('required');
-                }
+                syncAreaMode(this.checked);
+                markEditDirty();
                 recalc();
             });
         }
 
-        
-
         // Initial calc
         recalc();
+
+        // --- Edit Mode Detection & Bootstrap ---
+        (async function initEditMode() {
+            const urlParams = new URLSearchParams(window.location.search);
+            const editId = (urlParams.get('edit') || '').trim();
+            const editToken = (urlParams.get('token') || '').trim();
+            if (!editId || !editToken) return;
+
+            // Immediately strip sensitive query params from visible URL/history
+            try {
+                window.history.replaceState(null, '', window.location.pathname + (window.location.hash || '#estimator'));
+            } catch (err) {
+                // Ignore history API restrictions
+            }
+
+            renderEditBanner('loading');
+
+            const estimatorEl = document.getElementById('estimator');
+            if (estimatorEl) {
+                const prefersReducedMotion = typeof window.matchMedia === 'function'
+                    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                estimatorEl.scrollIntoView({ behavior: prefersReducedMotion ? 'auto' : 'smooth', block: 'start' });
+            }
+
+            try {
+                const res = await fetch(`/api/quote?id=${encodeURIComponent(editId)}&token=${encodeURIComponent(editToken)}`, {
+                    headers: { 'Accept': 'application/json' }
+                });
+                const data = await res.json().catch(() => ({}));
+
+                if (res.ok && data && data.success) {
+                    editState.active = true;
+                    editState.leadId = data.leadId || editId;
+                    editState.token = editToken;
+                    editState.previousEstimate = data.estimate || '';
+                    editState.justSaved = false;
+
+                    prefillCalculator(data.payload || {});
+                    updateWizardUI();
+                    renderEditBanner('active', { previousEstimate: editState.previousEstimate });
+                    return;
+                }
+
+                if (res.status === 409 || (data && data.locked)) {
+                    renderEditBanner('warning', {
+                        locked: true,
+                        badge: 'Locked for Quoting',
+                        title: 'This Scoping Questionnaire Is Locked',
+                        message: (data && data.error) || 'Our engineering team is already reviewing or preparing a formal quotation for this project, so self-service edits are closed.',
+                        project: data && data.project,
+                        estimate: data && data.estimate
+                    });
+                    return;
+                }
+
+                renderEditBanner('warning', {
+                    locked: false,
+                    badge: 'Link Unavailable',
+                    title: 'Unable to Load Saved Questionnaire',
+                    message: (data && data.error) || 'This edit link is invalid or has expired. You can start a fresh estimate below or email our engineering team directly.'
+                });
+            } catch (err) {
+                console.error('Failed to load saved scoping questionnaire:', err);
+                renderEditBanner('warning', {
+                    locked: false,
+                    badge: 'Connection Error',
+                    title: 'Could Not Retrieve Saved Questionnaire',
+                    message: 'We ran into a network issue while loading your saved scoping details. Please reopen the edit link from your email to try again, start a fresh estimate below, or email our engineer directly.'
+                });
+            }
+        })();
     }
 
     // --- Smart FAQ Chatbot Injection & Logic ---

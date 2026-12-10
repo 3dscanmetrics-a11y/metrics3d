@@ -16,7 +16,7 @@
     <title>3D Scan Metrics | Contact & Estimate</title>
     <meta name="description" content="Contact 3D Scan Metrics for a 3D laser scanning, Scan to BIM, reverse engineering, or quality inspection estimate in South Africa.">
     <link rel="canonical" href="https://www.3dscanmetrics.co.za/contact">
-    <link rel="stylesheet" href="/styles.css?v=20261208a">
+    <link rel="stylesheet" href="/styles.css?v=20261210a">
     <script src="https://unpkg.com/@phosphor-icons/web"></script>
 </head>
 <body>
@@ -132,6 +132,7 @@
                                         <label for="q-area-unknown" style="display: inline-block; line-height: 1.3; font-size: 0.9rem; margin: 0; font-weight: normal; cursor: pointer; color: var(--text-muted);">I don't know the exact size in sqm</label>
                                     </div>
                                     <input type="number" id="calc-area" value="500" min="1" step="50" required>
+                                    <span class="field-error-msg" id="err-calc-area" style="display:none;"></span>
                                     <select id="calc-area-bucket" style="display: none;">
                                         <option value="100">Small (e.g. Single room, small apartment, pump station)</option>
                                         <option value="300" selected>Medium (e.g. Standard home, small retail store)</option>
@@ -419,7 +420,7 @@
             </div>
         </div>
     </footer>
-    <script src="/script.js" defer></script>
+    <script src="/script.js?v=20261210a" defer></script>
 
     <!-- LinkedIn Insight Tag -->
     <script type="text/javascript">
