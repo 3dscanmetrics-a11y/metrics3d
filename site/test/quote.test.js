@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { handleQuote, sanitizeEditablePayload } from '../src/quote.js';
+import { handleQuote, sanitizeEditablePayload, resolveFromEmail } from '../src/quote.js';
 import { createEditToken } from '../src/token.js';
 
 function createMockDb(initialLeads = [], { forceUpdateChanges } = {}) {
@@ -202,13 +202,16 @@ test('POST -> GET -> PUT /api/quote full round-trip with signed edit link and re
 
     assert.equal(sentEmails.length, 2);
     const [clientPostEmail, adminPostEmail] = sentEmails;
+    assert.equal(clientPostEmail.from, '3D Scan Metrics <estimates@3dscanmetrics.co.za>');
     assert.equal(clientPostEmail.to, 'client@warehouse.co.za');
     assert.equal(clientPostEmail.reply_to, 'isaiah@3dscanmetrics.co.za');
     assert.match(clientPostEmail.subject, /Indicative Scoping Estimate - Midrand Distribution Centre/);
     assert.ok(clientPostEmail.text, 'Expected plain-text version of client estimate');
     assert.match(clientPostEmail.html, /Edit Your Answers/);
     assert.match(clientPostEmail.html, /Your submitted questionnaire/);
+    assert.equal(adminPostEmail.from, '3D Scan Metrics <estimates@3dscanmetrics.co.za>');
     assert.equal(adminPostEmail.to, 'isaiah@3dscanmetrics.co.za');
+    assert.equal(adminPostEmail.reply_to, 'client@warehouse.co.za');
 
     // Extract signed edit URL from client plain-text email
     const editUrlMatch = clientPostEmail.text.match(/https:\/\/www\.3dscanmetrics\.co\.za\/contact\?edit=[^\s]+/);
@@ -291,12 +294,14 @@ test('POST -> GET -> PUT /api/quote full round-trip with signed edit link and re
     // Verify revision emails
     assert.equal(sentEmails.length, 2);
     const [clientPutEmail, adminPutEmail] = sentEmails;
+    assert.equal(clientPutEmail.from, '3D Scan Metrics <estimates@3dscanmetrics.co.za>');
     assert.equal(clientPutEmail.reply_to, 'isaiah@3dscanmetrics.co.za');
     assert.match(clientPutEmail.subject, /^Updated Scoping Estimate - Midrand Distribution Centre Phase 2$/);
     assert.match(clientPutEmail.html, /Your Updated Scoping Estimate/);
     assert.match(clientPutEmail.html, /Edit Your Answers/);
     assert.ok(clientPutEmail.text);
 
+    assert.equal(adminPutEmail.from, '3D Scan Metrics <estimates@3dscanmetrics.co.za>');
     assert.equal(adminPutEmail.reply_to, 'client@warehouse.co.za');
     assert.match(adminPutEmail.subject, /^Lead updated by client: Midrand Distribution Centre Phase 2 \(.+ -> .+\)$/);
     assert.match(adminPutEmail.html, /Lead Updated by Client/);
@@ -439,4 +444,189 @@ test('sanitizeEditablePayload only allows calculator fields and maps site_locati
     project: 'Demo',
     location: 'Durban',
   });
+});
+
+test('POST and PUT /api/quote respect env.FROM_EMAIL while preserving Reply-To headers', async () => {
+  const db = createMockDb();
+  const customFrom = '3D Scan Metrics Custom <quotes@3dscanmetrics.co.za>';
+  const env = {
+    DB: db,
+    EDIT_TOKEN_SECRET: 'test-edit-secret-from-override-67890',
+    RESEND_API_KEY: 're_test_key',
+    LEAD_NOTIFY_EMAIL: 'isaiah@3dscanmetrics.co.za',
+    FROM_EMAIL: customFrom,
+  };
+
+  const sentEmails = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    sentEmails.push(JSON.parse(init.body));
+    return { ok: true, json: async () => ({ id: `email-${sentEmails.length}` }) };
+  };
+
+  try {
+    const postCtx = createCtx();
+    const postRes = await handleQuote(
+      new Request('https://www.3dscanmetrics.co.za/api/quote', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '198.51.100.70',
+        },
+        body: JSON.stringify({
+          email: 'ops@factory.co.za',
+          project: 'Pretoria Plant Scan',
+          area: '1200',
+        }),
+      }),
+      env,
+      postCtx
+    );
+    assert.equal(postRes.status, 200);
+    const postData = await postRes.json();
+    await postCtx.flush();
+
+    assert.equal(sentEmails.length, 2);
+    assert.equal(sentEmails[0].from, customFrom);
+    assert.equal(sentEmails[0].to, 'ops@factory.co.za');
+    assert.equal(sentEmails[0].reply_to, 'isaiah@3dscanmetrics.co.za');
+    assert.equal(sentEmails[1].from, customFrom);
+    assert.equal(sentEmails[1].to, 'isaiah@3dscanmetrics.co.za');
+    assert.equal(sentEmails[1].reply_to, 'ops@factory.co.za');
+
+    const editToken = await createEditToken(env, postData.leadId);
+    sentEmails.length = 0;
+
+    const putCtx = createCtx();
+    const putRes = await handleQuote(
+      new Request('https://www.3dscanmetrics.co.za/api/quote', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '198.51.100.71',
+        },
+        body: JSON.stringify({
+          leadId: postData.leadId,
+          token: editToken,
+          email: 'ops@factory.co.za',
+          project: 'Pretoria Plant Scan Revised',
+          area: '1800',
+        }),
+      }),
+      env,
+      putCtx
+    );
+    assert.equal(putRes.status, 200);
+    await putCtx.flush();
+
+    assert.equal(sentEmails.length, 2);
+    assert.equal(sentEmails[0].from, customFrom);
+    assert.equal(sentEmails[0].to, 'ops@factory.co.za');
+    assert.equal(sentEmails[0].reply_to, 'isaiah@3dscanmetrics.co.za');
+    assert.equal(sentEmails[1].from, customFrom);
+    assert.equal(sentEmails[1].to, 'isaiah@3dscanmetrics.co.za');
+    assert.equal(sentEmails[1].reply_to, 'ops@factory.co.za');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('POST and PUT /api/quote fall back to default From address when env.FROM_EMAIL is whitespace-only or invalid', async () => {
+  const defaultFrom = '3D Scan Metrics <estimates@3dscanmetrics.co.za>';
+  const invalidFromValues = ['   ', 'bad-sender', 'Test <ok@3dscanmetrics.co.za>\r\n'];
+
+  // Direct helper checks for additional edge cases
+  assert.equal(resolveFromEmail(undefined), defaultFrom);
+  assert.equal(resolveFromEmail(null), defaultFrom);
+  assert.equal(resolveFromEmail(12345), defaultFrom);
+  assert.equal(resolveFromEmail('   '), defaultFrom);
+  assert.equal(resolveFromEmail('bad-sender'), defaultFrom);
+  assert.equal(resolveFromEmail('Test <ok@3dscanmetrics.co.za>\r\n'), defaultFrom);
+  assert.equal(resolveFromEmail('Test\nLine <ok@3dscanmetrics.co.za>'), defaultFrom);
+  assert.equal(resolveFromEmail('<ok@3dscanmetrics.co.za>'), defaultFrom);
+  assert.equal(resolveFromEmail('Test <bad-email>'), defaultFrom);
+  assert.equal(resolveFromEmail('Test <ok@3dscanmetrics.co.za> extra'), defaultFrom);
+  assert.equal(resolveFromEmail('  estimates@3dscanmetrics.co.za  '), 'estimates@3dscanmetrics.co.za');
+  assert.equal(
+    resolveFromEmail('  3D Scan Metrics Custom <quotes@3dscanmetrics.co.za>  '),
+    '3D Scan Metrics Custom <quotes@3dscanmetrics.co.za>'
+  );
+
+  const sentEmails = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    sentEmails.push(JSON.parse(init.body));
+    return { ok: true, json: async () => ({ id: `email-${sentEmails.length}` }) };
+  };
+
+  try {
+    for (let i = 0; i < invalidFromValues.length; i += 1) {
+      const badFrom = invalidFromValues[i];
+      const db = createMockDb();
+      const env = {
+        DB: db,
+        EDIT_TOKEN_SECRET: `test-edit-secret-invalid-from-${i}`,
+        RESEND_API_KEY: 're_test_key',
+        LEAD_NOTIFY_EMAIL: 'isaiah@3dscanmetrics.co.za',
+        FROM_EMAIL: badFrom,
+      };
+
+      sentEmails.length = 0;
+      const postCtx = createCtx();
+      const postRes = await handleQuote(
+        new Request('https://www.3dscanmetrics.co.za/api/quote', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'CF-Connecting-IP': `198.51.100.${100 + i * 2}`,
+          },
+          body: JSON.stringify({
+            email: 'ops@factory.co.za',
+            project: `Fallback Test ${i}`,
+            area: '900',
+          }),
+        }),
+        env,
+        postCtx
+      );
+      assert.equal(postRes.status, 200);
+      const postData = await postRes.json();
+      await postCtx.flush();
+
+      assert.equal(sentEmails.length, 2);
+      assert.equal(sentEmails[0].from, defaultFrom);
+      assert.equal(sentEmails[1].from, defaultFrom);
+
+      const editToken = await createEditToken(env, postData.leadId);
+      sentEmails.length = 0;
+
+      const putCtx = createCtx();
+      const putRes = await handleQuote(
+        new Request('https://www.3dscanmetrics.co.za/api/quote', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'CF-Connecting-IP': `198.51.100.${101 + i * 2}`,
+          },
+          body: JSON.stringify({
+            leadId: postData.leadId,
+            token: editToken,
+            email: 'ops@factory.co.za',
+            project: `Fallback Test ${i} Revised`,
+            area: '1400',
+          }),
+        }),
+        env,
+        putCtx
+      );
+      assert.equal(putRes.status, 200);
+      await putCtx.flush();
+
+      assert.equal(sentEmails.length, 2);
+      assert.equal(sentEmails[0].from, defaultFrom);
+      assert.equal(sentEmails[1].from, defaultFrom);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

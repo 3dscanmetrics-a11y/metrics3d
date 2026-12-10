@@ -11,7 +11,7 @@ import {
 import { buildEditUrl, verifyEditToken } from './token.js';
 
 const ENGINEER_EMAIL = 'isaiah@3dscanmetrics.co.za';
-const FROM_HEADER = '3D Scan Metrics <isaiah@3dscanmetrics.co.za>';
+const DEFAULT_FROM_EMAIL = '3D Scan Metrics <estimates@3dscanmetrics.co.za>';
 const INVALID_TOKEN_ERROR =
   'This edit link is invalid or has expired. Please reply to isaiah@3dscanmetrics.co.za to request changes.';
 const LOCKED_LEAD_ERROR =
@@ -197,6 +197,7 @@ async function handlePostQuote(request, env, ctx) {
 
     const apiKey = env.RESEND_API_KEY;
     if (apiKey) {
+      const from = resolveFromEmail(env.FROM_EMAIL);
       const subjectProject = sanitizeSubjectPart(project, 140);
       const subjectEstimate = sanitizeSubjectPart(estimate.formatted, 80);
       const emailJob = (async () => {
@@ -214,7 +215,7 @@ async function handlePostQuote(request, env, ctx) {
         };
         await sendResendEmail({
           apiKey,
-          from: FROM_HEADER,
+          from,
           to: email,
           replyTo: ENGINEER_EMAIL,
           subject: `Indicative Scoping Estimate - ${subjectProject}`,
@@ -234,7 +235,7 @@ async function handlePostQuote(request, env, ctx) {
           };
           await sendResendEmail({
             apiKey,
-            from: FROM_HEADER,
+            from,
             to: env.LEAD_NOTIFY_EMAIL,
             replyTo: email,
             subject: `New lead: ${subjectProject} (${subjectEstimate})`,
@@ -421,6 +422,7 @@ async function handlePutQuote(request, env, ctx) {
 
     const apiKey = env.RESEND_API_KEY;
     if (apiKey) {
+      const from = resolveFromEmail(env.FROM_EMAIL);
       const subjectProject = sanitizeSubjectPart(project, 140);
       const subjectEstimate = sanitizeSubjectPart(estimate.formatted, 80);
       const subjectPrevEstimate = sanitizeSubjectPart(existing.estimate_formatted || '', 80);
@@ -444,7 +446,7 @@ async function handlePutQuote(request, env, ctx) {
         };
         await sendResendEmail({
           apiKey,
-          from: FROM_HEADER,
+          from,
           to: email,
           replyTo: ENGINEER_EMAIL,
           subject: `Updated Scoping Estimate - ${subjectProject}`,
@@ -470,7 +472,7 @@ async function handlePutQuote(request, env, ctx) {
             : `Lead updated by client: ${subjectProject} (${subjectEstimate})`;
           await sendResendEmail({
             apiKey,
-            from: FROM_HEADER,
+            from,
             to: env.LEAD_NOTIFY_EMAIL,
             replyTo: email,
             subject: adminSubject,
@@ -517,6 +519,26 @@ export function sanitizeEditablePayload(raw) {
     result.location = raw.site_location;
   }
   return result;
+}
+
+export function resolveFromEmail(raw) {
+  if (typeof raw !== 'string' || /[\x00-\x1f\x7f]/.test(raw)) {
+    return DEFAULT_FROM_EMAIL;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return DEFAULT_FROM_EMAIL;
+
+  const bare = parseSafeEmail(trimmed);
+  if (bare) return bare;
+
+  const match = /^([^<>]+)<([^<>]+)>$/.exec(trimmed);
+  if (!match) return DEFAULT_FROM_EMAIL;
+
+  const displayName = match[1].trim();
+  const safeAddr = parseSafeEmail(match[2]);
+  if (!displayName || !safeAddr) return DEFAULT_FROM_EMAIL;
+
+  return `${displayName} <${safeAddr}>`;
 }
 
 function safeParseJsonObject(raw) {

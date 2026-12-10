@@ -9,6 +9,11 @@ import { calculateEstimateRange, DEFAULT_PRICING, formatRange } from '@/lib/pric
 import { generateInvoiceLineItems, getLeadBreakdownItems } from '@/lib/financials';
 import { draftOverdueInvoiceEmail } from '@/lib/ai/followup';
 
+const QUOTES_FROM = '3D Scan Metrics Quotes <estimates@3dscanmetrics.co.za>';
+const ACCOUNTS_FROM = '3D Scan Metrics Invoicing <accounts@3dscanmetrics.co.za>';
+const ACCOUNTS_REMINDER_FROM = '3D Scan Metrics Accounts <accounts@3dscanmetrics.co.za>';
+const REPLY_TO_ISAIAH = 'isaiah@3dscanmetrics.co.za';
+
 export async function getLeads() {
   const db = await getDb();
   const { results } = await db.prepare('SELECT * FROM leads ORDER BY created_at DESC').all<Record<string, unknown>>();
@@ -406,9 +411,10 @@ export async function sendCustomQuoteEmail(formData: FormData) {
   if (process.env.RESEND_API_KEY) {
     const resend = new Resend(process.env.RESEND_API_KEY);
     await resend.emails.send({
-      from: '3D Scan Metrics <isaiah@3dscanmetrics.co.za>',
+      from: QUOTES_FROM,
       to: to || String(lead.email),
       cc: ccList.length > 0 ? ccList : undefined,
+      replyTo: REPLY_TO_ISAIAH,
       subject: subject || `Your Formal Quote: ${lead.project || '3D Scanning Project'}`,
       html: `
         <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; color: #111827; line-height: 1.6;">
@@ -471,9 +477,10 @@ export async function sendCustomInvoiceEmail(formData: FormData) {
   if (process.env.RESEND_API_KEY) {
     const resend = new Resend(process.env.RESEND_API_KEY);
     await resend.emails.send({
-      from: '3D Scan Metrics <isaiah@3dscanmetrics.co.za>',
+      from: ACCOUNTS_FROM,
       to: to || String(inv.clientEmail),
       cc: ccList.length > 0 ? ccList : undefined,
+      replyTo: REPLY_TO_ISAIAH,
       subject: subject || `Invoice INV-${String(inv.id).slice(0, 8).toUpperCase()}: ${inv.project || '3D Scanning Services'}`,
       html: `
         <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; color: #111827; line-height: 1.6;">
@@ -504,9 +511,10 @@ export async function sendInvoiceEmail(invoiceId: string) {
   if (process.env.RESEND_API_KEY) {
     const resend = new Resend(process.env.RESEND_API_KEY);
     await resend.emails.send({
-      from: '3D Scan Metrics <isaiah@3dscanmetrics.co.za>',
+      from: ACCOUNTS_FROM,
       to: inv.clientEmail,
       cc: ['isaiah@3dscanmetrics.co.za'],
+      replyTo: REPLY_TO_ISAIAH,
       subject: `Invoice INV-${String(inv.id).slice(0, 8).toUpperCase()}: ${inv.project || '3D Scanning Services'}`,
       html: `
         <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; color: #111827;">
@@ -732,9 +740,10 @@ export async function sendInvoiceReminder(invoiceId: string, stageOverride?: str
   if (process.env.RESEND_API_KEY) {
     const resend = new Resend(process.env.RESEND_API_KEY);
     await resend.emails.send({
-      from: '3D Scan Metrics <isaiah@3dscanmetrics.co.za>',
+      from: ACCOUNTS_REMINDER_FROM,
       to: inv.clientEmail,
       cc: ['isaiah@3dscanmetrics.co.za'],
+      replyTo: REPLY_TO_ISAIAH,
       subject: subjectLabel,
       html: `
         <div style="font-family: sans-serif; max-width: 620px; margin: 0 auto; color: #0f172a; line-height: 1.6;">
@@ -1197,9 +1206,10 @@ export async function sendQuoteEmail(id: string) {
   if (process.env.RESEND_API_KEY) {
     try {
       await resend.emails.send({
-        from: '3D Scan Metrics <isaiah@3dscanmetrics.co.za>',
+        from: QUOTES_FROM,
         to: String(lead.email),
         cc: ['isaiah@3dscanmetrics.co.za'],
+        replyTo: REPLY_TO_ISAIAH,
         subject: `Your Formal Quote: ${(lead.project as string) || '3D Scanning Project'}`,
         html: `
           <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; color: #111827;">
@@ -1243,9 +1253,10 @@ export async function approveLead(id: string) {
   if (process.env.RESEND_API_KEY) {
     try {
       await resend.emails.send({
-        from: '3D Scan Metrics <isaiah@3dscanmetrics.co.za>',
+        from: QUOTES_FROM,
         to: String(lead.email),
         cc: ['isaiah@3dscanmetrics.co.za'],
+        replyTo: REPLY_TO_ISAIAH,
         subject: `Your Formal Quote: ${(lead.project as string) || '3D Scanning Project'}`,
         html: `
           <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; color: #111827;">
@@ -1454,9 +1465,10 @@ export async function sendFormalQuote(formData: FormData) {
     try {
       const resend = new Resend(process.env.RESEND_API_KEY);
       await resend.emails.send({
-        from: '3D Scan Metrics <isaiah@3dscanmetrics.co.za>',
+        from: QUOTES_FROM,
         to: String(updated.email),
         cc: ['isaiah@3dscanmetrics.co.za'],
+        replyTo: REPLY_TO_ISAIAH,
         subject: `Your Formal Quote: ${updated.project || '3D Scanning Project'}`,
         html: `<p>Hi ${updated.name || 'there'},</p><p>Please find attached your formal scoping quote.</p>`,
         attachments: [
