@@ -4,6 +4,7 @@ const BRAND = {
   orange: '#f97316',
   orangeText: '#c2410c',
   navy: '#0f172a',
+  bodyText: '#334155',
   muted: '#475569',
   background: '#f8fafc',
   border: '#e2e8f0',
@@ -16,6 +17,7 @@ const BRAND = {
 
 const LOGO_URL = 'https://www.3dscanmetrics.co.za/logo.png';
 const WEBSITE_URL = 'https://www.3dscanmetrics.co.za';
+const LINKEDIN_URL = 'https://www.linkedin.com/company/3d-scan-metrics/';
 const ENGINEER_EMAIL = 'isaiah@3dscanmetrics.co.za';
 const FONT_STACK = "'Outfit', Arial, sans-serif";
 
@@ -166,6 +168,7 @@ export function clientEstimateHtml({
     title: model.isRevision ? 'Your Updated Scoping Estimate' : 'Your Indicative Scoping Estimate',
     eyebrow: model.isRevision ? 'Instant Pricing Engine · Revised Scope' : 'Instant Pricing Engine',
     content: `
+      ${renderClientOnBehalfHtml()}
       <p style="margin:0 0 24px;color:${BRAND.muted};font-family:${FONT_STACK};font-size:16px;line-height:1.65;">
         ${introHtml}
       </p>
@@ -188,6 +191,7 @@ export function clientEstimateHtml({
       ${actionBarHtml}
       ${recapHtml}
       <p style="margin:24px 0 0;color:${BRAND.muted};font-family:${FONT_STACK};font-size:13px;line-height:1.65;">This is an automated rough estimate, not a formal quotation. A lead engineer will review your parameters and follow up with a binding quote, availability, and next steps.</p>
+      ${renderIsaiahSignatureHtml()}
     `,
   });
 }
@@ -226,6 +230,8 @@ export function clientEstimateText({
   const lines = [
     heading,
     '='.repeat(heading.length),
+    'Sent via 3D Scan Metrics Instant Estimator · on behalf of Isaiah Mpofu',
+    `Replies go directly to ${ENGINEER_EMAIL}`,
     '',
     'ESTIMATE SUMMARY',
     `Project:          ${model.projectName || '—'}`,
@@ -268,8 +274,11 @@ export function clientEstimateText({
 
   lines.push(
     '',
-    '---',
     'This is an automated rough estimate, not a formal quotation. A lead engineer will review your parameters and follow up with a binding quote, availability, and next steps.',
+    '',
+    renderIsaiahSignatureText(),
+    '',
+    '---',
     '3D Scan Metrics · South Africa · https://www.3dscanmetrics.co.za'
   );
 
@@ -720,6 +729,65 @@ function buildLeadModel({ leadId, email, phone, project, company, estimate, payl
     formattedDeliverables,
     sections,
   };
+}
+
+function renderClientOnBehalfHtml() {
+  return `
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 22px;border-collapse:separate;background:${BRAND.background};border:1px solid ${BRAND.border};border-radius:8px;">
+        <tr>
+          <td style="padding:10px 14px;">
+            <p style="margin:0;color:${BRAND.navy};font-family:${FONT_STACK};font-size:12px;font-weight:600;line-height:1.45;">
+              Sent via 3D Scan Metrics Instant Estimator &middot; <span style="color:${BRAND.orangeText};">on behalf of Isaiah Mpofu</span>
+            </p>
+            <p style="margin:3px 0 0;color:${BRAND.muted};font-family:${FONT_STACK};font-size:11px;line-height:1.45;">
+              Replies go directly to <a href="mailto:${ENGINEER_EMAIL}" style="color:${BRAND.ctaRed};text-decoration:none;font-weight:600;">${ENGINEER_EMAIL}</a>
+            </p>
+          </td>
+        </tr>
+      </table>`;
+}
+
+function renderIsaiahSignatureHtml() {
+  return `
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:24px 0 0;border-collapse:collapse;">
+        <tr>
+          <td style="padding:18px 0 0;border-top:1px solid ${BRAND.border};">
+            <p style="margin:0 0 12px;color:${BRAND.bodyText};font-family:${FONT_STACK};font-size:15px;line-height:1.5;">Kind regards,</p>
+            <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;">
+              <tr>
+                <td style="border-left:3px solid ${BRAND.red};padding:2px 0 2px 14px;">
+                  <p style="margin:0;color:${BRAND.navy};font-family:${FONT_STACK};font-size:16px;font-weight:700;line-height:1.3;">Isaiah Mpofu</p>
+                  <p style="margin:2px 0 0;color:${BRAND.orangeText};font-family:${FONT_STACK};font-size:13px;font-weight:600;line-height:1.4;">3D Scan Metrics Laser Scanning</p>
+                  <p style="margin:4px 0 8px;color:${BRAND.muted};font-family:${FONT_STACK};font-size:12px;line-height:1.45;">Freelance Geomatics ZA (Pty) Ltd t/a 3D Scan Metrics &middot; Reg: 2018/643721/07</p>
+                  <p style="margin:0 0 4px;color:${BRAND.muted};font-family:${FONT_STACK};font-size:12px;line-height:1.55;">
+                    <a href="tel:+27827336873" style="color:${BRAND.ctaRed};text-decoration:none;font-weight:600;">+27 82 733 6873</a>
+                    &nbsp;&middot;&nbsp;
+                    <a href="mailto:${ENGINEER_EMAIL}" style="color:${BRAND.ctaRed};text-decoration:none;font-weight:600;">${ENGINEER_EMAIL}</a>
+                    &nbsp;&middot;&nbsp;
+                    <a href="${WEBSITE_URL}" target="_blank" rel="noopener noreferrer" style="color:${BRAND.ctaRed};text-decoration:none;font-weight:600;">www.3dscanmetrics.co.za</a>
+                    &nbsp;&middot;&nbsp;
+                    <a href="${LINKEDIN_URL}" target="_blank" rel="noopener noreferrer" style="color:${BRAND.ctaRed};text-decoration:none;font-weight:600;">LinkedIn</a>
+                  </p>
+                  <p style="margin:0;color:${BRAND.muted};font-family:${FONT_STACK};font-size:12px;line-height:1.45;">Johannesburg, South Africa</p>
+                </td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+      </table>`;
+}
+
+function renderIsaiahSignatureText() {
+  return [
+    'Kind regards,',
+    '',
+    'Isaiah Mpofu',
+    '3D Scan Metrics Laser Scanning',
+    'Freelance Geomatics ZA (Pty) Ltd t/a 3D Scan Metrics · Reg: 2018/643721/07',
+    `Tel: +27 82 733 6873 | Email: ${ENGINEER_EMAIL}`,
+    `Web: ${WEBSITE_URL} | LinkedIn: ${LINKEDIN_URL}`,
+    'Johannesburg, South Africa',
+  ].join('\n');
 }
 
 function renderClientActionBar(model) {
@@ -1207,7 +1275,7 @@ function emailDocument({ preheader, title, eyebrow, content }) {
             <tr>
               <td align="center" style="padding:20px 28px;background:${BRAND.background};border-top:1px solid ${BRAND.border};border-radius:0 0 12px 12px;">
                 <p style="margin:0 0 5px;color:${BRAND.muted};font-family:${FONT_STACK};font-size:12px;line-height:1.5;">3D Scan Metrics · South Africa</p>
-                <a href="${WEBSITE_URL}" style="color:${BRAND.ctaRed};font-family:${FONT_STACK};font-size:12px;font-weight:700;text-decoration:none;">www.3dscanmetrics.co.za</a>
+                <a href="${WEBSITE_URL}" target="_blank" rel="noopener noreferrer" style="color:${BRAND.ctaRed};font-family:${FONT_STACK};font-size:12px;font-weight:700;text-decoration:none;">www.3dscanmetrics.co.za</a>
               </td>
             </tr>
           </table>

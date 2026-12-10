@@ -595,3 +595,67 @@ test('computeLeadChanges detects field diffs cleanly and ignores array order dif
   });
   assert.equal(byLabel['Email'], undefined);
 });
+
+test('client estimate emails include on-behalf attribution and Isaiah Mpofu executive signature, while admin notifications do not', () => {
+  const html = clientEstimateHtml({
+    project: 'Sandton Tower Scan',
+    area: 1500,
+    complexity: 'Commercial/Retail/Residential',
+    estimate: 'R 32 000 – R 44 000',
+  });
+  const text = clientEstimateText({
+    project: 'Sandton Tower Scan',
+    area: 1500,
+    complexity: 'Commercial/Retail/Residential',
+    estimate: 'R 32 000 – R 44 000',
+  });
+
+  // HTML attribution & signature checks
+  assert.match(html, /Sent via 3D Scan Metrics Instant Estimator/);
+  assert.match(html, /on behalf of Isaiah Mpofu/);
+  assert.match(html, /Replies go directly to/);
+  assert.match(html, /border-left:3px solid #ff3b30/i);
+  assert.match(html, />Isaiah Mpofu</);
+  assert.match(html, /3D Scan Metrics Laser Scanning/);
+  assert.match(html, /Freelance Geomatics ZA \(Pty\) Ltd t\/a 3D Scan Metrics/);
+  assert.match(html, /2018\/643721\/07/);
+  assert.match(html, /href="tel:\+27827336873"/);
+  assert.match(html, /\+27 82 733 6873/);
+  assert.match(html, /href="mailto:isaiah@3dscanmetrics\.co\.za"/);
+  assert.match(html, /href="https:\/\/www\.3dscanmetrics\.co\.za"/);
+  assert.match(html, /href="https:\/\/www\.linkedin\.com\/company\/3d-scan-metrics\/"/);
+  assert.match(html, /Johannesburg, South Africa/);
+
+  // Plain-text attribution & signature checks
+  assert.match(text, /Sent via 3D Scan Metrics Instant Estimator · on behalf of Isaiah Mpofu/);
+  assert.match(text, /Replies go directly to isaiah@3dscanmetrics\.co\.za/);
+  assert.match(text, /Kind regards,/);
+  assert.match(text, /Isaiah Mpofu/);
+  assert.match(text, /3D Scan Metrics Laser Scanning/);
+  assert.match(text, /2018\/643721\/07/);
+  assert.match(text, /\+27 82 733 6873/);
+  assert.match(text, /isaiah@3dscanmetrics\.co\.za/);
+  assert.match(text, /www\.3dscanmetrics\.co\.za/);
+  assert.match(text, /https:\/\/www\.linkedin\.com\/company\/3d-scan-metrics\//);
+  assert.match(text, /Johannesburg, South Africa/);
+
+  // Internal admin lead notification goes TO Isaiah, so it must NOT include his self-signature or on-behalf banner
+  const adminHtml = leadNotifyHtml({
+    leadId: 'lead-admin-check',
+    email: 'client@example.co.za',
+    project: 'Sandton Tower Scan',
+    estimate: 'R 32 000 – R 44 000',
+  });
+  const adminText = leadNotifyText({
+    leadId: 'lead-admin-check',
+    email: 'client@example.co.za',
+    project: 'Sandton Tower Scan',
+    estimate: 'R 32 000 – R 44 000',
+  });
+
+  assert.doesNotMatch(adminHtml, /on behalf of Isaiah Mpofu/);
+  assert.doesNotMatch(adminHtml, /2018\/643721\/07/);
+  assert.doesNotMatch(adminHtml, /\+27 82 733 6873/);
+  assert.doesNotMatch(adminText, /on behalf of Isaiah Mpofu/);
+  assert.doesNotMatch(adminText, /2018\/643721\/07/);
+});

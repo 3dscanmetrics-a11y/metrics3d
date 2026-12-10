@@ -38,8 +38,8 @@ export default function SendEmailModal({
   );
   const [message, setMessage] = useState(
     type === 'quote'
-      ? `Hi ${defaultClientName || 'there'},\n\nPlease find attached your formal scoping quote for ${defaultProject || 'the project'}.\n\nOur engineering team looks forward to assisting you.\n\nBest regards,\n3D Scan Metrics Team`
-      : `Dear ${defaultClientName || 'Valued Client'},\n\nPlease find attached your invoice for ${defaultProject || 'the project'}.\n\nPayment terms and banking details are provided in the attached PDF.\n\nKind regards,\nAccounts Department\n3D Scan Metrics`
+      ? `Hi ${defaultClientName || 'there'},\n\nPlease find attached your formal scoping quotation for ${defaultProject || 'the project'}.\n\nPlease let me know if you have any questions or would like to confirm mobilisation dates.`
+      : `Dear ${defaultClientName || 'Valued Client'},\n\nPlease find attached your tax invoice for ${defaultProject || 'the project'}.\n\nPayment terms and banking details are provided in the attached PDF. Please reply with proof of payment once processed.`
   );
 
   const [additionalFiles, setAdditionalFiles] = useState<AttachedFile[]>([]);
@@ -223,6 +223,9 @@ export default function SendEmailModal({
               onChange={(e) => setMessage(e.target.value)}
               className="w-full border border-gray-300 rounded-lg p-3 text-xs focus:ring-2 focus:ring-orange-500 bg-white font-sans"
             />
+            <p className="text-[11px] text-gray-500 mt-1.5">
+              Your branded 3D Scan Metrics header, &lsquo;on behalf of Isaiah Mpofu&rsquo; attribution, and Isaiah Mpofu&apos;s email signature are attached automatically.
+            </p>
           </div>
 
           {/* Attachments Section */}

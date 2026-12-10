@@ -8,11 +8,28 @@ import { Resend } from 'resend';
 import { calculateEstimateRange, DEFAULT_PRICING, formatRange } from '@/lib/pricing';
 import { generateInvoiceLineItems, getLeadBreakdownItems } from '@/lib/financials';
 import { draftOverdueInvoiceEmail } from '@/lib/ai/followup';
+import {
+  formatZarCurrency,
+  renderBrandedCrmEmail,
+  sanitizeEmailSubject,
+  type EmailSummaryRow,
+} from '@/lib/emailTemplate';
 
 const QUOTES_FROM = '3D Scan Metrics Quotes <estimates@3dscanmetrics.co.za>';
 const ACCOUNTS_FROM = '3D Scan Metrics Invoicing <accounts@3dscanmetrics.co.za>';
 const ACCOUNTS_REMINDER_FROM = '3D Scan Metrics Accounts <accounts@3dscanmetrics.co.za>';
 const REPLY_TO_ISAIAH = 'isaiah@3dscanmetrics.co.za';
+
+function formatEmailDate(raw?: string | null): string {
+  if (!raw) return '';
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return String(raw);
+  return parsed.toLocaleDateString('en-ZA', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+}
 
 export async function getLeads() {
   const db = await getDb();
@@ -410,20 +427,36 @@ export async function sendCustomQuoteEmail(formData: FormData) {
 
   if (process.env.RESEND_API_KEY) {
     const resend = new Resend(process.env.RESEND_API_KEY);
+    const projectTitle = String(lead.project || '3D Scanning Project');
+    const summaryRows: EmailSummaryRow[] = [
+      { label: 'Project', value: projectTitle },
+    ];
+    if (lead.company) {
+      summaryRows.push({ label: 'Client / Company', value: String(lead.company) });
+    }
+    const quoteTotalNum = Number(lead.quoteTotal || 0);
+    const rendered = renderBrandedCrmEmail({
+      preheader: `Formal scoping quotation for ${projectTitle}`,
+      eyebrow: 'Formal Quotation',
+      title: 'Your Formal Scoping Quotation',
+      channelLabel: '3D Scan Metrics Quotes',
+      plainBody:
+        messageBody ||
+        `Hi ${String(lead.name || 'there')},\n\nPlease find attached your formal scoping quotation for ${projectTitle}.\n\nPlease reply directly if you have any questions or would like to confirm site mobilisation dates.`,
+      summaryRows,
+      highlightLabel: quoteTotalNum > 0 ? 'Quoted Total' : undefined,
+      highlightValue: quoteTotalNum > 0 ? formatZarCurrency(quoteTotalNum) : undefined,
+      attachmentNames: attachments.map((a) => a.filename),
+    });
+
     await resend.emails.send({
       from: QUOTES_FROM,
       to: to || String(lead.email),
       cc: ccList.length > 0 ? ccList : undefined,
       replyTo: REPLY_TO_ISAIAH,
-      subject: subject || `Your Formal Quote: ${lead.project || '3D Scanning Project'}`,
-      html: `
-        <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; color: #111827; line-height: 1.6;">
-          <h2 style="color: #ea580c;">3D Scan Metrics</h2>
-          <div style="white-space: pre-line; margin-bottom: 20px;">${messageBody || 'Please find attached your formal quote.'}</div>
-          <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 20px 0;" />
-          <p style="font-size: 12px; color: #6b7280;">3D Scan Metrics Laser Scanning | Reg: 2018/643721/07 | isaiah@3dscanmetrics.co.za | +27 82 733 6873</p>
-        </div>
-      `,
+      subject: sanitizeEmailSubject(subject) || sanitizeEmailSubject(`Your Formal Quote: ${projectTitle}`),
+      html: rendered.html,
+      text: rendered.text,
       attachments,
     });
   }
@@ -476,20 +509,49 @@ export async function sendCustomInvoiceEmail(formData: FormData) {
 
   if (process.env.RESEND_API_KEY) {
     const resend = new Resend(process.env.RESEND_API_KEY);
+    const invRef = `INV-${String(inv.id).slice(0, 8).toUpperCase()}`;
+    const projectTitle = String(inv.project || '3D Scanning Services');
+    const totalAmount = Number(inv.amount || 0);
+    const paidAmount = Number(inv.amountPaid || 0);
+    const balanceDue = Math.max(0, Math.round((totalAmount - paidAmount) * 100) / 100);
+    const dueDateDisplay = formatEmailDate(inv.dueDate);
+
+    const summaryRows: EmailSummaryRow[] = [
+      { label: 'Invoice Reference', value: invRef },
+      { label: 'Project', value: projectTitle },
+    ];
+    if (dueDateDisplay) {
+      summaryRows.push({ label: 'Due Date', value: dueDateDisplay });
+    }
+    if (paidAmount > 0) {
+      summaryRows.push(
+        { label: 'Total Invoiced', value: formatZarCurrency(totalAmount) },
+        { label: 'Payments Received', value: formatZarCurrency(paidAmount), tone: 'success' }
+      );
+    }
+
+    const rendered = renderBrandedCrmEmail({
+      preheader: `Tax Invoice ${invRef} for ${projectTitle}`,
+      eyebrow: 'Tax Invoice',
+      title: 'Tax Invoice & Payment Details',
+      channelLabel: '3D Scan Metrics Invoicing',
+      plainBody:
+        messageBody ||
+        `Dear ${inv.contactName || inv.clientName || 'Valued Client'},\n\nPlease find attached your Tax Invoice ${invRef} for ${projectTitle}.\n\nPayment terms and banking details are provided in the attached PDF.`,
+      summaryRows,
+      highlightLabel: paidAmount > 0 ? 'Balance Due' : 'Amount Due',
+      highlightValue: formatZarCurrency(paidAmount > 0 ? balanceDue : totalAmount),
+      attachmentNames: attachments.map((a) => a.filename),
+    });
+
     await resend.emails.send({
       from: ACCOUNTS_FROM,
       to: to || String(inv.clientEmail),
       cc: ccList.length > 0 ? ccList : undefined,
       replyTo: REPLY_TO_ISAIAH,
-      subject: subject || `Invoice INV-${String(inv.id).slice(0, 8).toUpperCase()}: ${inv.project || '3D Scanning Services'}`,
-      html: `
-        <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; color: #111827; line-height: 1.6;">
-          <h2 style="color: #ea580c;">3D Scan Metrics Invoicing</h2>
-          <div style="white-space: pre-line; margin-bottom: 20px;">${messageBody || 'Please find attached your invoice document.'}</div>
-          <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 20px 0;" />
-          <p style="font-size: 12px; color: #6b7280;">3D Scan Metrics Laser Scanning | Reg: 2018/643721/07 | isaiah@3dscanmetrics.co.za | +27 82 733 6873</p>
-        </div>
-      `,
+      subject: sanitizeEmailSubject(subject) || sanitizeEmailSubject(`Invoice ${invRef}: ${projectTitle}`),
+      html: rendered.html,
+      text: rendered.text,
       attachments,
     });
   }
@@ -510,26 +572,51 @@ export async function sendInvoiceEmail(invoiceId: string) {
   const pdfBuffer = await generateTaxInvoicePDF(inv);
   if (process.env.RESEND_API_KEY) {
     const resend = new Resend(process.env.RESEND_API_KEY);
+    const invRef = `INV-${String(inv.id).slice(0, 8).toUpperCase()}`;
+    const projectTitle = String(inv.project || '3D Scanning Services');
+    const totalAmount = Number(inv.amount || 0);
+    const paidAmount = Number(inv.amountPaid || 0);
+    const balanceDue = Math.max(0, Math.round((totalAmount - paidAmount) * 100) / 100);
+    const dueDateDisplay = formatEmailDate(inv.dueDate);
+    const attachmentFilename = `Invoice_${projectTitle.replace(/\s+/g, '_')}.pdf`;
+
+    const summaryRows: EmailSummaryRow[] = [
+      { label: 'Invoice Reference', value: invRef },
+      { label: 'Project', value: projectTitle },
+    ];
+    if (dueDateDisplay) {
+      summaryRows.push({ label: 'Due Date', value: dueDateDisplay });
+    }
+    if (paidAmount > 0) {
+      summaryRows.push(
+        { label: 'Total Invoiced', value: formatZarCurrency(totalAmount) },
+        { label: 'Payments Received', value: formatZarCurrency(paidAmount), tone: 'success' }
+      );
+    }
+
+    const rendered = renderBrandedCrmEmail({
+      preheader: `Tax Invoice ${invRef} for ${projectTitle}`,
+      eyebrow: 'Tax Invoice',
+      title: 'Tax Invoice & Payment Details',
+      channelLabel: '3D Scan Metrics Invoicing',
+      plainBody: `Dear ${inv.contactName || inv.clientName || 'Valued Client'},\n\nPlease find attached your Tax Invoice ${invRef} for ${projectTitle}.\n\nPayment terms and banking details are specified in the attached PDF invoice. Please reply with proof of payment once processed.`,
+      summaryRows,
+      highlightLabel: paidAmount > 0 ? 'Balance Due' : 'Amount Due',
+      highlightValue: formatZarCurrency(paidAmount > 0 ? balanceDue : totalAmount),
+      attachmentNames: [attachmentFilename],
+    });
+
     await resend.emails.send({
       from: ACCOUNTS_FROM,
       to: inv.clientEmail,
       cc: ['isaiah@3dscanmetrics.co.za'],
       replyTo: REPLY_TO_ISAIAH,
-      subject: `Invoice INV-${String(inv.id).slice(0, 8).toUpperCase()}: ${inv.project || '3D Scanning Services'}`,
-      html: `
-        <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; color: #111827;">
-          <h2 style="color: #ea580c;">3D Scan Metrics Invoicing</h2>
-          <p>Dear ${inv.contactName || inv.clientName},</p>
-          <p>Please find attached your invoice <strong>INV-${String(inv.id).slice(0, 8).toUpperCase()}</strong> for project <strong>${inv.project}</strong>.</p>
-          <p><strong>Amount Due: R ${new Intl.NumberFormat('en-ZA').format(inv.amount)}</strong></p>
-          <p>Payment terms & banking details are specified in the attached PDF invoice.</p>
-          <br/>
-          <p>Kind regards,<br/>Accounts Department<br/>3D Scan Metrics</p>
-        </div>
-      `,
+      subject: sanitizeEmailSubject(`Invoice ${invRef}: ${projectTitle}`),
+      html: rendered.html,
+      text: rendered.text,
       attachments: [
         {
-          filename: `Invoice_${String(inv.project || '3DScanMetrics').replace(/\s+/g, '_')}.pdf`,
+          filename: attachmentFilename,
           content: pdfBuffer,
         },
       ],
@@ -717,86 +804,71 @@ export async function sendInvoiceReminder(invoiceId: string, stageOverride?: str
   const statementPdfBuffer = await generateClientStatementPDF(clientRecord, projectInvoices, projectScope);
 
   let subjectLabel = `Payment Reminder: ${invRef} — ${projectScope}`;
-  let headingBadge = 'PAYMENT DUE REMINDER';
-  let introParagraph = `This is a friendly reminder regarding invoice <strong>${invRef}</strong> for project <strong>${projectScope}</strong>, due on <strong>${dueDateDisplay}</strong>.`;
+  let headingBadge = 'Payment Due Reminder';
+  let emailTitle = 'Invoice Payment Reminder';
+  let introText = `This is a friendly reminder regarding invoice ${invRef} for project ${projectScope}, due on ${dueDateDisplay}.`;
 
   if (stage === 'STAGE_30_DAYS') {
     subjectLabel = `URGENT: 30+ Days Overdue Invoice ${invRef} — ${projectScope}`;
-    headingBadge = 'FINAL OVERDUE ACCOUNTING NOTICE (30+ DAYS PAST DUE)';
-    introParagraph = `Our records indicate that invoice <strong>${invRef}</strong> for project <strong>${projectScope}</strong> (due <strong>${dueDateDisplay}</strong>) remains outstanding by more than 30 days. Please arrange urgent settlement or forward proof of payment so we can update your project statement.`;
+    headingBadge = 'Final Overdue Accounting Notice · 30+ Days Past Due';
+    emailTitle = 'Urgent: Overdue Account Notice';
+    introText = `Our records indicate that invoice ${invRef} for project ${projectScope} (due ${dueDateDisplay}) remains outstanding by more than 30 days. Please arrange urgent settlement or forward proof of payment so we can update your project statement.`;
   } else if (stage === 'STAGE_14_DAYS') {
     subjectLabel = `2nd Overdue Notice: Invoice ${invRef} — ${projectScope}`;
-    headingBadge = '2ND OVERDUE PAYMENT FOLLOW-UP (14+ DAYS PAST DUE)';
-    introParagraph = `We are following up regarding invoice <strong>${invRef}</strong> for project <strong>${projectScope}</strong>, which became due on <strong>${dueDateDisplay}</strong>. Please find both your updated Tax Invoice and Project Statement of Account attached.`;
+    headingBadge = '2nd Overdue Payment Follow-Up · 14+ Days Past Due';
+    emailTitle = 'Second Overdue Payment Notice';
+    introText = `We are following up regarding invoice ${invRef} for project ${projectScope}, which became due on ${dueDateDisplay}. Please find both your updated Tax Invoice and Project Statement of Account attached.`;
   } else if (stage === 'STAGE_7_DAYS') {
     subjectLabel = `Overdue Invoice Reminder: ${invRef} — ${projectScope}`;
-    headingBadge = '1ST OVERDUE PAYMENT REMINDER (7+ DAYS PAST DUE)';
-    introParagraph = `This is a polite follow-up that invoice <strong>${invRef}</strong> for project <strong>${projectScope}</strong> (due <strong>${dueDateDisplay}</strong>) has an outstanding balance. We have attached both the Invoice and your Project Statement of Account for your convenience.`;
+    headingBadge = '1st Overdue Payment Reminder · 7+ Days Past Due';
+    emailTitle = 'Overdue Invoice Follow-Up';
+    introText = `This is a polite follow-up that invoice ${invRef} for project ${projectScope} (due ${dueDateDisplay}) has an outstanding balance. We have attached both the Invoice and your Project Statement of Account for your convenience.`;
   }
 
   const safeProject = projectScope.replace(/[^a-zA-Z0-9_-]/g, '_');
   const safeClient = String(inv.clientCompany || inv.clientName || 'Client').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const taxInvoiceFilename = `Tax_Invoice_${invRef}_${safeProject}.pdf`;
+  const statementFilename = `Statement_${safeClient}_${safeProject}.pdf`;
 
   if (process.env.RESEND_API_KEY) {
     const resend = new Resend(process.env.RESEND_API_KEY);
+    const rendered = renderBrandedCrmEmail({
+      preheader: `${headingBadge}: ${invRef} (${fmtZAR(balanceDue)} outstanding)`,
+      eyebrow: headingBadge,
+      title: emailTitle,
+      channelLabel: '3D Scan Metrics Accounts',
+      plainBody: `Dear ${inv.contactName || inv.clientName || 'Valued Client'},\n\n${introText}`,
+      summaryRows: [
+        { label: 'Invoice Reference', value: invRef },
+        { label: 'Project Scope', value: projectScope },
+        { label: 'Due Date', value: dueDateDisplay },
+        { label: 'Total Invoiced', value: fmtZAR(totalAmount) },
+        { label: 'Payments Received', value: fmtZAR(paidAmount), tone: 'success' },
+      ],
+      highlightLabel: 'Net Balance Outstanding',
+      highlightValue: fmtZAR(balanceDue),
+      attachmentNames: [taxInvoiceFilename, statementFilename],
+      calloutTitle: 'Banking Details (EFT)',
+      calloutText: `First National Bank (FNB) · Account Name: Freelance Geomatics ZA (Pty) Ltd · Account No: 62909760185 · Branch: 250655 · Reference: ${invRef}`,
+      footnote:
+        'If payment has already been made, please disregard this notice or reply with your proof of payment so we can update your project statement.',
+    });
+
     await resend.emails.send({
       from: ACCOUNTS_REMINDER_FROM,
       to: inv.clientEmail,
       cc: ['isaiah@3dscanmetrics.co.za'],
       replyTo: REPLY_TO_ISAIAH,
-      subject: subjectLabel,
-      html: `
-        <div style="font-family: sans-serif; max-width: 620px; margin: 0 auto; color: #0f172a; line-height: 1.6;">
-          <div style="background: #0f172a; color: #ffffff; padding: 16px 20px; border-radius: 10px 10px 0 0;">
-            <div style="font-size: 11px; font-weight: 700; color: #fb923c; letter-spacing: 0.06em;">${headingBadge}</div>
-            <div style="font-size: 18px; font-weight: 800; margin-top: 4px;">3D Scan Metrics Laser Scanning</div>
-          </div>
-          <div style="border: 1px solid #e2e8f0; border-top: none; padding: 22px 20px; border-radius: 0 0 10px 10px;">
-            <p>Dear ${inv.contactName || inv.clientName},</p>
-            <p>${introParagraph}</p>
-            <table style="width: 100%; border-collapse: collapse; margin: 18px 0; font-size: 13px; background: #f8fafc; border-radius: 8px; overflow: hidden;">
-              <tr>
-                <td style="padding: 8px 12px; color: #475569;">Invoice Reference:</td>
-                <td style="padding: 8px 12px; font-weight: 700; text-align: right;">${invRef}</td>
-              </tr>
-              <tr>
-                <td style="padding: 8px 12px; color: #475569;">Project Scope:</td>
-                <td style="padding: 8px 12px; font-weight: 700; text-align: right;">${projectScope}</td>
-              </tr>
-              <tr>
-                <td style="padding: 8px 12px; color: #475569;">Due Date:</td>
-                <td style="padding: 8px 12px; font-weight: 700; text-align: right;">${dueDateDisplay}</td>
-              </tr>
-              <tr>
-                <td style="padding: 8px 12px; color: #475569;">Total Invoiced:</td>
-                <td style="padding: 8px 12px; font-weight: 700; text-align: right;">${fmtZAR(totalAmount)}</td>
-              </tr>
-              <tr>
-                <td style="padding: 8px 12px; color: #059669;">Payments / Deposits Received:</td>
-                <td style="padding: 8px 12px; font-weight: 700; color: #059669; text-align: right;">${fmtZAR(paidAmount)}</td>
-              </tr>
-              <tr style="border-top: 1px solid #cbd5e1; background: #fff7ed;">
-                <td style="padding: 10px 12px; font-weight: 800; color: #9a3412;">Net Balance Outstanding:</td>
-                <td style="padding: 10px 12px; font-weight: 800; color: #9a3412; text-align: right; font-size: 15px;">${fmtZAR(balanceDue)}</td>
-              </tr>
-            </table>
-            <div style="background: #f1f5f9; padding: 12px 14px; border-radius: 8px; font-size: 12px; color: #334155;">
-              <strong>Banking Details:</strong> First National Bank (FNB) &bull; Account Name: Freelance Geomatics ZA (Pty) Ltd &bull; Account No: <strong>62909760185</strong> &bull; Branch: <strong>250655</strong> &bull; Reference: <strong>${invRef}</strong>
-            </div>
-            <p style="font-size: 12px; color: #64748b; margin-top: 16px;">
-              If payment has already been made, please disregard this notice or reply with your proof of payment.
-            </p>
-            <p style="margin-top: 18px; font-size: 13px;">Kind regards,<br/><strong>Isaiah Mpofu</strong><br/>3D Scan Metrics Laser Scanning<br/>+27 82 733 6873 | isaiah@3dscanmetrics.co.za</p>
-          </div>
-        </div>
-      `,
+      subject: sanitizeEmailSubject(subjectLabel),
+      html: rendered.html,
+      text: rendered.text,
       attachments: [
         {
-          filename: `Tax_Invoice_${invRef}_${safeProject}.pdf`,
+          filename: taxInvoiceFilename,
           content: invoicePdfBuffer,
         },
         {
-          filename: `Statement_${safeClient}_${safeProject}.pdf`,
+          filename: statementFilename,
           content: statementPdfBuffer,
         },
       ],
@@ -1205,25 +1277,39 @@ export async function sendQuoteEmail(id: string) {
 
   if (process.env.RESEND_API_KEY) {
     try {
+      const projectTitle = (lead.project as string) || '3D Scanning Project';
+      const quoteFilename = `Quote_3DScanMetrics_${String(lead.project || 'Project').replace(/\s+/g, '_')}.pdf`;
+      const summaryRows: EmailSummaryRow[] = [
+        { label: 'Project', value: projectTitle },
+      ];
+      if (lead.company) {
+        summaryRows.push({ label: 'Client / Company', value: String(lead.company) });
+      }
+      const quoteTotalNum = Number(lead.quoteTotal || 0);
+
+      const rendered = renderBrandedCrmEmail({
+        preheader: `Formal scoping quotation for ${projectTitle}`,
+        eyebrow: 'Formal Quotation',
+        title: 'Your Formal Scoping Quotation',
+        channelLabel: '3D Scan Metrics Quotes',
+        plainBody: `Hi ${(lead.name as string) || 'there'},\n\nThank you for reaching out regarding ${projectTitle}.\n\nPlease find attached your formal scoping quotation based on your project parameters. Feel free to reply directly with any questions or to confirm site mobilisation dates.`,
+        summaryRows,
+        highlightLabel: quoteTotalNum > 0 ? 'Quoted Total' : undefined,
+        highlightValue: quoteTotalNum > 0 ? formatZarCurrency(quoteTotalNum) : undefined,
+        attachmentNames: [quoteFilename],
+      });
+
       await resend.emails.send({
         from: QUOTES_FROM,
         to: String(lead.email),
         cc: ['isaiah@3dscanmetrics.co.za'],
         replyTo: REPLY_TO_ISAIAH,
-        subject: `Your Formal Quote: ${(lead.project as string) || '3D Scanning Project'}`,
-        html: `
-          <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; color: #111827;">
-              <h2 style="color: #00e5ff;">3D Scan Metrics</h2>
-              <p>Hi ${(lead.name as string) || 'there'},</p>
-              <p>Thank you for reaching out regarding the <strong>${(lead.project as string) || 'project'}</strong>.</p>
-              <p>Please find attached your formal scoping quote based on your parameters.</p>
-              <br/>
-              <p>Best regards,<br/>The 3D Scan Metrics Team</p>
-          </div>
-        `,
+        subject: sanitizeEmailSubject(`Your Formal Quote: ${projectTitle}`),
+        html: rendered.html,
+        text: rendered.text,
         attachments: [
           {
-            filename: `Quote_3DScanMetrics_${String(lead.project || 'Project').replace(/\s+/g, '_')}.pdf`,
+            filename: quoteFilename,
             content: pdfBuffer,
           },
         ],
@@ -1252,26 +1338,39 @@ export async function approveLead(id: string) {
 
   if (process.env.RESEND_API_KEY) {
     try {
+      const projectTitle = (lead.project as string) || '3D Scanning Project';
+      const quoteFilename = `Quote_3DScanMetrics_${String(lead.project || 'Project').replace(/\s+/g, '_')}.pdf`;
+      const summaryRows: EmailSummaryRow[] = [
+        { label: 'Project', value: projectTitle },
+      ];
+      if (lead.company) {
+        summaryRows.push({ label: 'Client / Company', value: String(lead.company) });
+      }
+      const quoteTotalNum = Number(lead.quoteTotal || 0);
+
+      const rendered = renderBrandedCrmEmail({
+        preheader: `Formal scoping quotation for ${projectTitle}`,
+        eyebrow: 'Formal Quotation',
+        title: 'Your Formal Scoping Quotation',
+        channelLabel: '3D Scan Metrics Quotes',
+        plainBody: `Hi ${(lead.name as string) || 'there'},\n\nThank you for reaching out regarding ${projectTitle}.\n\nPlease find attached your formal scoping quotation based on the parameters from your request. We will follow up shortly to confirm availability and next steps.`,
+        summaryRows,
+        highlightLabel: quoteTotalNum > 0 ? 'Quoted Total' : undefined,
+        highlightValue: quoteTotalNum > 0 ? formatZarCurrency(quoteTotalNum) : undefined,
+        attachmentNames: [quoteFilename],
+      });
+
       await resend.emails.send({
         from: QUOTES_FROM,
         to: String(lead.email),
         cc: ['isaiah@3dscanmetrics.co.za'],
         replyTo: REPLY_TO_ISAIAH,
-        subject: `Your Formal Quote: ${(lead.project as string) || '3D Scanning Project'}`,
-        html: `
-          <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; color: #111827;">
-              <h2 style="color: #00e5ff;">3D Scan Metrics</h2>
-              <p>Hi ${(lead.name as string) || 'there'},</p>
-              <p>Thank you for reaching out regarding the <strong>${(lead.project as string) || 'project'}</strong>.</p>
-              <p>Please find attached your formal scoping estimate based on the parameters extracted from your request.</p>
-              <p>Our lead engineer will review this file and follow up shortly to confirm availability.</p>
-              <br/>
-              <p>Best regards,<br/>The 3D Scan Metrics Team</p>
-          </div>
-        `,
+        subject: sanitizeEmailSubject(`Your Formal Quote: ${projectTitle}`),
+        html: rendered.html,
+        text: rendered.text,
         attachments: [
           {
-            filename: `Quote_3DScanMetrics_${String(lead.project || 'Project').replace(/\s+/g, '_')}.pdf`,
+            filename: quoteFilename,
             content: pdfBuffer,
           },
         ],
@@ -1464,16 +1563,39 @@ export async function sendFormalQuote(formData: FormData) {
   if (process.env.RESEND_API_KEY) {
     try {
       const resend = new Resend(process.env.RESEND_API_KEY);
+      const projectTitle = String(updated.project || '3D Scanning Project');
+      const quoteFilename = `Quote_3DScanMetrics_${String(updated.project || 'Project').replace(/\s+/g, '_')}.pdf`;
+      const summaryRows: EmailSummaryRow[] = [
+        { label: 'Project', value: projectTitle },
+      ];
+      if (updated.company) {
+        summaryRows.push({ label: 'Client / Company', value: String(updated.company) });
+      }
+      const quoteTotalNum = Number(q.firm || updated.quoteTotal || 0);
+
+      const rendered = renderBrandedCrmEmail({
+        preheader: `Formal scoping quotation for ${projectTitle}`,
+        eyebrow: 'Formal Quotation',
+        title: 'Your Formal Scoping Quotation',
+        channelLabel: '3D Scan Metrics Quotes',
+        plainBody: `Hi ${updated.name || 'there'},\n\nThank you for your enquiry regarding ${projectTitle}.\n\nPlease find attached your formal scoping quotation. Reply directly to this email if you would like to confirm scope, schedule site mobilisation, or discuss any adjustments.`,
+        summaryRows,
+        highlightLabel: quoteTotalNum > 0 ? 'Quoted Total' : undefined,
+        highlightValue: quoteTotalNum > 0 ? formatZarCurrency(quoteTotalNum) : undefined,
+        attachmentNames: [quoteFilename],
+      });
+
       await resend.emails.send({
         from: QUOTES_FROM,
         to: String(updated.email),
         cc: ['isaiah@3dscanmetrics.co.za'],
         replyTo: REPLY_TO_ISAIAH,
-        subject: `Your Formal Quote: ${updated.project || '3D Scanning Project'}`,
-        html: `<p>Hi ${updated.name || 'there'},</p><p>Please find attached your formal scoping quote.</p>`,
+        subject: sanitizeEmailSubject(`Your Formal Quote: ${projectTitle}`),
+        html: rendered.html,
+        text: rendered.text,
         attachments: [
           {
-            filename: `Quote_3DScanMetrics_${String(updated.project || 'Project').replace(/\s+/g, '_')}.pdf`,
+            filename: quoteFilename,
             content: pdfBuffer,
           },
         ],
