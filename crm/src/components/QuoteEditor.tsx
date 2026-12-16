@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { CheckCircle, XCircle, FileText, Send, RotateCcw, User, Calculator, ListPlus, Plus, Trash2, Save } from 'lucide-react';
-import { AREA_BUCKETS, calculateEstimateRange, DEFAULT_PRICING, formatZAR } from '@/lib/pricing';
+import { AREA_BUCKETS, calculateEstimateRange, DEFAULT_PRICING, formatZAR, isHighPrecisionAccuracy } from '@/lib/pricing';
 import { rejectLead, saveLeadQuote } from '../app/actions';
 import SendEmailModal from './SendEmailModal';
 
@@ -22,7 +22,10 @@ const ACCESS = [
   'Operational plant/mine site (Simultaneous ops)',
 ];
 
-const ACCURACY = ['Standard', 'High Precision'];
+const ACCURACY = [
+  { value: 'Standard', label: 'Standard — Hybrid TLS + SLAM (±5–10mm) · 0.75x Field' },
+  { value: 'High Precision', label: 'High Precision — Strict TLS Only (±2mm) · 1.20x Field' },
+];
 const LOD = ['100', '200', '300', '400'];
 const DELIVS = ['raw', 'viewer', 'cad', 'topo', 'bim'];
 const SYSTEMS = [
@@ -99,6 +102,10 @@ function normalizeAccess(a: string): string {
   return ACCESS[0];
 }
 
+function normalizeAccuracy(a: unknown): string {
+  return isHighPrecisionAccuracy(String(a || '')) ? 'High Precision' : 'Standard';
+}
+
 function parseSystems(raw: unknown): string[] {
   if (Array.isArray(raw)) {
     const arr = raw.map((s) => String(s).toLowerCase().trim()).filter(Boolean);
@@ -145,7 +152,7 @@ export default function QuoteEditor({ lead, onSaveSuccess }: { lead: LeadProps; 
   );
   const [complexity, setComplexity] = useState(normalizeComplexity(lead.complexity));
   const [access, setAccess] = useState(normalizeAccess(String(payload.access || ACCESS[0])));
-  const [accuracy, setAccuracy] = useState(String(payload.accuracy || 'Standard'));
+  const [accuracy, setAccuracy] = useState(normalizeAccuracy(payload.accuracy));
   const [bimLevel, setBimLevel] = useState(String(payload.bimLevel || payload.lod || '300'));
   const [systems, setSystems] = useState<string[]>(parseSystems(payload.systems));
 
@@ -488,8 +495,8 @@ export default function QuoteEditor({ lead, onSaveSuccess }: { lead: LeadProps; 
                 onChange={(e) => setAccuracy(e.target.value)}
               >
                 {ACCURACY.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
+                  <option key={c.value} value={c.value}>
+                    {c.label}
                   </option>
                 ))}
               </select>

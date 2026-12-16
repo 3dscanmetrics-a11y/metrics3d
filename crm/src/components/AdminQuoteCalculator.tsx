@@ -537,8 +537,8 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
                   onChange={(e) => setAccuracy(e.target.value)}
                   className="w-full border border-gray-300 rounded-lg px-3 py-2 text-xs bg-white"
                 >
-                  <option value="Standard">Standard Accuracy (±5mm) — 1.0x</option>
-                  <option value="High Precision">High Precision / Deformation (±2mm) — 1.25x</option>
+                  <option value="Standard">Standard — Hybrid TLS + SLAM (±5–10mm) · 0.75x Field</option>
+                  <option value="High Precision">High Precision — Strict TLS Only (±2mm) · 1.20x Field</option>
                 </select>
               </div>
 

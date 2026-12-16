@@ -232,11 +232,12 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
           doc.text(line.label, 48, y + 3, { width: 330 });
 
           let statusText = 'Itemized';
+          const lowerLabel = line.label.toLowerCase();
           if (line.amount === 0) {
-            statusText = line.label.toLowerCase().includes('free') ? 'Free (≤30km)' : 'Included';
-          } else if (line.label.toLowerCase().includes('site')) {
+            statusText = lowerLabel.includes('free') ? 'Free (≤30km)' : 'Included';
+          } else if (lowerLabel.includes('site') || lowerLabel.includes('field capture')) {
             statusText = 'Fieldwork';
-          } else if (line.label.toLowerCase().includes('deliverable')) {
+          } else if (lowerLabel.includes('deliverable')) {
             statusText = 'Deliverable';
           }
 

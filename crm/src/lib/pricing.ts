@@ -1,10 +1,11 @@
 export const DEFAULT_PRICING = {
+  pricing_version: 2,
   area_tiers: [
     { max_area: 200 as number | null, rate: 18.0 },
-    { max_area: 1000, rate: 14.0 },
-    { max_area: 5000, rate: 9.5 },
-    { max_area: 10000, rate: 6.5 },
-    { max_area: null, rate: 4.5 },
+    { max_area: 1000, rate: 13.0 },
+    { max_area: 5000, rate: 7.5 },
+    { max_area: 10000, rate: 5.5 },
+    { max_area: null, rate: 4.0 },
   ],
   site_multipliers: {
     'Commercial/Retail/Residential': 1.0,
@@ -31,8 +32,12 @@ export const DEFAULT_PRICING = {
     'Operational plant/mine site (Simultaneous ops)': 1.25,
   } as Record<string, number>,
   accuracy_multipliers: {
-    Standard: 1.0,
-    'High Precision': 1.25,
+    Standard: 0.75,
+    'High Precision': 1.2,
+  } as Record<string, number>,
+  capture_sqm_per_day: {
+    Standard: 3000,
+    'High Precision': 1400,
   } as Record<string, number>,
   lod_multipliers: {
     100: 0.6,
@@ -93,6 +98,12 @@ export function formatRange(low: number, high: number) {
   return `${formatZAR(low)} – ${formatZAR(high)}`;
 }
 
+export function isHighPrecisionAccuracy(accuracy?: string): boolean {
+  if (!accuracy) return false;
+  const lower = String(accuracy).toLowerCase();
+  return lower.includes('high') || lower.includes('tls only') || /(?:^|[^\d])2\s*mm/.test(lower);
+}
+
 function pickAccessMult(config: PricingConfig, access?: string) {
   const table = { ...DEFAULT_PRICING.access_multipliers, ...(config.access_multipliers || {}) };
   if (!access) return 1;
@@ -103,10 +114,9 @@ function pickAccessMult(config: PricingConfig, access?: string) {
 
 function pickAccuracyMult(config: PricingConfig, accuracy?: string) {
   const table = { ...DEFAULT_PRICING.accuracy_multipliers, ...(config.accuracy_multipliers || {}) };
-  if (!accuracy) return 1;
-  if (table[accuracy] != null) return Number(table[accuracy]);
-  if (String(accuracy).includes('High')) return Number(table['High Precision'] ?? 1.25);
-  return 1;
+  if (accuracy && table[accuracy] != null) return Number(table[accuracy]);
+  if (isHighPrecisionAccuracy(accuracy)) return Number(table['High Precision'] ?? 1.2);
+  return Number(table.Standard ?? 0.75);
 }
 
 function pickLodMult(config: PricingConfig, bimLevel?: string) {
@@ -115,20 +125,43 @@ function pickLodMult(config: PricingConfig, bimLevel?: string) {
   return Number(table[lod] ?? table[Number(lod)] ?? 1);
 }
 
-function baseRateForArea(config: PricingConfig, area: number) {
-  const tiers = Array.isArray(config.area_tiers) ? config.area_tiers : DEFAULT_PRICING.area_tiers;
-  let baseRate = tiers[tiers.length - 1]?.rate ?? 4.5;
-  for (const tier of tiers) {
-    if (tier.max_area === null || tier.max_area === undefined) {
-      baseRate = tier.rate;
-      break;
-    }
-    if (area <= tier.max_area) {
-      baseRate = tier.rate;
-      break;
-    }
+export function progressiveAreaCost(config: PricingConfig, rawArea: number): { rawAreaCost: number; baseRate: number } {
+  const area = Math.max(0, Number(rawArea) || 0);
+  const tiers =
+    Array.isArray(config?.area_tiers) && config.area_tiers.length > 0
+      ? config.area_tiers
+      : DEFAULT_PRICING.area_tiers;
+
+  const finiteTiers = tiers
+    .filter((t) => t && t.max_area != null)
+    .sort((a, b) => Number(a.max_area) - Number(b.max_area));
+  const unboundedTier = tiers.find((t) => t && t.max_area == null);
+  const unboundedRate =
+    unboundedTier != null
+      ? Number(unboundedTier.rate)
+      : Number(finiteTiers[finiteTiers.length - 1]?.rate ?? 4.0);
+
+  let total = 0;
+  let prevMax = 0;
+  for (const tier of finiteTiers) {
+    if (area <= prevMax) break;
+    const tierMax = Number(tier.max_area);
+    const upper = Math.min(area, tierMax);
+    const band = Math.max(0, upper - prevMax);
+    total += band * Number(tier.rate);
+    prevMax = Math.max(prevMax, tierMax);
   }
-  return baseRate;
+  if (area > prevMax) {
+    total += (area - prevMax) * unboundedRate;
+  }
+
+  const rawAreaCost = Math.round(total * 100) / 100;
+  const baseRate =
+    area > 0
+      ? Math.round((rawAreaCost / area) * 100) / 100
+      : Number(finiteTiers[0]?.rate ?? 18.0);
+
+  return { rawAreaCost, baseRate };
 }
 
 function isBimDeliverable(d: string): boolean {
@@ -142,7 +175,8 @@ function isCadDeliverable(d: string): boolean {
 }
 
 export function calculatePoint(config: PricingConfig, input: QuoteInput) {
-  const area = Number(input.area) || 0;
+  const cfg = config || DEFAULT_PRICING;
+  const area = Math.max(0, Number(input.area) || 0);
   const complexity = input.complexity || 'Commercial/Retail/Residential';
   const deliverables = Array.isArray(input.deliverables) ? input.deliverables.map(String) : [];
   const access = input.access || 'Standard business hours only';
@@ -150,23 +184,34 @@ export function calculatePoint(config: PricingConfig, input: QuoteInput) {
   const bimLevel = input.bimLevel || input.lod || '300';
 
   const hasBim = deliverables.some(isBimDeliverable);
-  const lodMult = hasBim ? pickLodMult(config, bimLevel) : 1;
+  const hasCad = deliverables.some(isCadDeliverable);
+  const lodMult = hasBim ? pickLodMult(cfg, bimLevel) : 1;
 
-  const baseRate = input.baseRate != null ? Number(input.baseRate) : baseRateForArea(config, area);
-  const rawAreaCost = area * baseRate;
-  const siteMult = config.site_multipliers?.[complexity] ?? DEFAULT_PRICING.site_multipliers[complexity] ?? 1;
-  const accessMult = pickAccessMult(config, access);
-  const accuracyMult = pickAccuracyMult(config, accuracy);
-  const flatFee = Number(config.flat_fee ?? DEFAULT_PRICING.flat_fee);
+  let baseRate: number;
+  let rawAreaCost: number;
+  if (input.baseRate != null) {
+    baseRate = Number(input.baseRate);
+    rawAreaCost = area * baseRate;
+  } else {
+    const prog = progressiveAreaCost(cfg, area);
+    rawAreaCost = prog.rawAreaCost;
+    baseRate = prog.baseRate;
+  }
 
-  const fieldCost = (rawAreaCost * siteMult + flatFee) * accessMult * accuracyMult;
+  const siteMult = cfg.site_multipliers?.[complexity] ?? DEFAULT_PRICING.site_multipliers[complexity] ?? 1;
+  const accessMult = pickAccessMult(cfg, access);
+  const accuracyMult = pickAccuracyMult(cfg, accuracy);
+  const flatFee = Number(cfg.flat_fee ?? DEFAULT_PRICING.flat_fee);
+
+  const fieldScanBase = rawAreaCost * siteMult * accuracyMult;
+  const fieldCost = (fieldScanBase + flatFee) * accessMult;
 
   // Discipline / Elements to be Modeled multiplier
   let disciplineMult = 1.0;
   const rawSystems = input.systems;
   let systems: string[] = [];
   if (Array.isArray(rawSystems)) {
-    systems = rawSystems.map(s => String(s).toLowerCase());
+    systems = rawSystems.map((s) => String(s).toLowerCase());
   } else if (typeof rawSystems === 'string' && rawSystems) {
     const lower = rawSystems.toLowerCase();
     if (lower.includes('architectural')) systems.push('architectural');
@@ -176,7 +221,7 @@ export function calculatePoint(config: PricingConfig, input: QuoteInput) {
   }
 
   if (hasBim && systems.length > 0) {
-    const discTable = config.discipline_multipliers || DEFAULT_PRICING.discipline_multipliers;
+    const discTable = cfg.discipline_multipliers || DEFAULT_PRICING.discipline_multipliers;
     let extraDisciplineEffort = 0;
     if (systems.includes('structural')) extraDisciplineEffort += Number(discTable.structural ?? 0.25);
     if (systems.includes('mep')) extraDisciplineEffort += Number(discTable.mep ?? 0.45);
@@ -184,33 +229,63 @@ export function calculatePoint(config: PricingConfig, input: QuoteInput) {
     disciplineMult = 1.0 + extraDisciplineEffort;
   }
 
-  let processingMult = Number(config.processing_base ?? DEFAULT_PRICING.processing_base);
-  const delivMults = config.deliverable_multipliers || DEFAULT_PRICING.deliverable_multipliers;
-  let bimShare = 0;
+  const processingBase = Number(cfg.processing_base ?? DEFAULT_PRICING.processing_base);
+  const delivMults = cfg.deliverable_multipliers || DEFAULT_PRICING.deliverable_multipliers;
+  let processingMult = processingBase;
+
+  const deliverableLines: { label: string; amount: number }[] = [
+    {
+      label: `Base Point Cloud Scoping & Registration`,
+      amount: rawAreaCost * processingBase,
+    },
+  ];
+
   for (const id of deliverables) {
-    if (id.toLowerCase().includes('raw')) continue;
+    const lower = id.toLowerCase();
+    if (lower.includes('raw')) {
+      deliverableLines.push({
+        label: `Deliverable: Raw Point Cloud (.E57 / .LAS)`,
+        amount: 0,
+      });
+      continue;
+    }
+
     let add = 0;
     if (isBimDeliverable(id)) {
-      add = Number(delivMults['bim'] || 1.2) * disciplineMult;
-      bimShare = add;
+      add = Number(delivMults.bim ?? 1.2) * disciplineMult * lodMult;
+      deliverableLines.push({
+        label: `Deliverable: 3D BIM Model (.RVT) - LOD ${bimLevel} (Mult: ×${lodMult})`,
+        amount: rawAreaCost * add,
+      });
     } else if (isCadDeliverable(id)) {
-      add = Number(delivMults['cad'] || 0.5);
-    } else if (id.toLowerCase().includes('topo')) {
-      add = Number(delivMults['topo'] || 0.4);
-    } else if (id.toLowerCase().includes('viewer')) {
-      add = Number(delivMults['viewer'] || 0.1);
+      add = Number(delivMults.cad ?? 0.5);
+      deliverableLines.push({
+        label: `Deliverable: 2D CAD Floor Plans & Elevations (.DWG)`,
+        amount: rawAreaCost * add,
+      });
+    } else if (lower.includes('topo')) {
+      add = Number(delivMults.topo ?? 0.4);
+      deliverableLines.push({
+        label: `Deliverable: Topographical Survey / Mesh`,
+        amount: rawAreaCost * add,
+      });
+    } else if (lower.includes('viewer')) {
+      add = Number(delivMults.viewer ?? 0.1);
+      deliverableLines.push({
+        label: `Deliverable: Web-based Viewer (TruView)`,
+        amount: rawAreaCost * add,
+      });
     } else if (delivMults[id] != null) {
       add = Number(delivMults[id]);
+      deliverableLines.push({
+        label: `Deliverable: ${id}`,
+        amount: rawAreaCost * add,
+      });
     }
     processingMult += add;
   }
 
-  if (hasBim && lodMult !== 1) {
-    const baseBimShare = bimShare || (Number(delivMults['bim'] || 1.2) * disciplineMult);
-    processingMult = processingMult - baseBimShare + baseBimShare * lodMult;
-  }
-
-  const processingCost = rawAreaCost * processingMult * accuracyMult;
+  const processingCost = rawAreaCost * processingMult;
 
   // Direct Travel & Accommodation Cost Bundled Figure (or distance fallback)
   let travelAccomCost = 0;
@@ -223,68 +298,50 @@ export function calculatePoint(config: PricingConfig, input: QuoteInput) {
   }
 
   let mid = fieldCost + processingCost + travelAccomCost;
-  const floor = Number(config.floor ?? DEFAULT_PRICING.floor);
+  const floor = Number(cfg.floor ?? DEFAULT_PRICING.floor);
   if (mid < floor) mid = floor;
   if (input.finalPrice != null && Number(input.finalPrice) > 0) mid = Number(input.finalPrice);
 
-  const baseDays = Math.max(1, Math.ceil(area / 1500));
-  const fieldDays = Math.max(1, Math.ceil(baseDays * siteMult * accessMult));
+  const highPrec = isHighPrecisionAccuracy(accuracy);
+  const captureTable = {
+    ...DEFAULT_PRICING.capture_sqm_per_day,
+    ...(cfg.capture_sqm_per_day || {}),
+  };
+  const sqmPerDay = highPrec
+    ? Number(captureTable['High Precision'] ?? 1400)
+    : Number(captureTable.Standard ?? 3000);
+  const baseFieldDays = Math.max(1, Math.ceil(area / sqmPerDay));
+  const fieldDays = Math.max(1, Math.ceil(baseFieldDays * siteMult * accessMult));
+
   let processRatio = 1;
-  if (deliverables.some(isCadDeliverable)) processRatio += 0.5;
+  if (hasCad) processRatio += 0.5;
   if (hasBim) processRatio += 1.5 * lodMult;
-  const processDays = Math.max(1, Math.ceil(fieldDays * processRatio));
+  const baseProcessDays = Math.max(1, Math.ceil((area / 1500) * siteMult));
+  const processDays = Math.max(1, Math.ceil(baseProcessDays * processRatio));
 
-  const deliverableLines: { label: string; amount: number }[] = [];
-  
-  // Base Point Cloud Processing
-  deliverableLines.push({
-    label: `Base Point Cloud Scoping & Registration`,
-    amount: rawAreaCost * Number(config.processing_base ?? DEFAULT_PRICING.processing_base) * accuracyMult,
-  });
+  const travelLine =
+    travelAccomCost > 0
+      ? { label: `Travel & Accommodation Surcharge`, amount: travelAccomCost }
+      : { label: `Travel & Accommodation (Included / Local)`, amount: 0 };
 
-  for (const id of deliverables) {
-    const lower = id.toLowerCase();
-    if (lower.includes('raw')) {
-      deliverableLines.push({
-        label: `Deliverable: Raw Point Cloud (.E57 / .LAS)`,
-        amount: 0,
-      });
-    } else if (isBimDeliverable(id)) {
-      const bimCost = rawAreaCost * (1.2 * disciplineMult * lodMult) * accuracyMult;
-      deliverableLines.push({
-        label: `Deliverable: 3D BIM Model (.RVT) - LOD ${bimLevel} (Mult: ×${lodMult})`,
-        amount: bimCost,
-      });
-    } else if (isCadDeliverable(id)) {
-      const cadCost = rawAreaCost * 0.5 * accuracyMult;
-      deliverableLines.push({
-        label: `Deliverable: 2D CAD Floor Plans & Elevations (.DWG)`,
-        amount: cadCost,
-      });
-    } else if (lower.includes('topo')) {
-      const topoCost = rawAreaCost * 0.4 * accuracyMult;
-      deliverableLines.push({
-        label: `Deliverable: Topographical Survey / Mesh`,
-        amount: topoCost,
-      });
-    } else if (lower.includes('viewer')) {
-      const viewerCost = rawAreaCost * 0.1 * accuracyMult;
-      deliverableLines.push({
-        label: `Deliverable: Web-based Viewer (TruView)`,
-        amount: viewerCost,
-      });
-    }
-  }
-
-  const travelLine = travelAccomCost > 0
-    ? { label: `Travel & Accommodation Surcharge`, amount: travelAccomCost }
-    : { label: `Travel & Accommodation (Included / Local)`, amount: 0 };
-
+  const baseFieldCapture = rawAreaCost * accuracyMult;
   const lines = [
-    { label: `Site Area Surveying (${area} sqm @ R${baseRate}/sqm)`, amount: rawAreaCost },
-    { label: `Site Environment (${complexity}) ×${siteMult}`, amount: rawAreaCost * (siteMult - 1) },
-    { label: `Mobilisation / Equipment Setup`, amount: flatFee },
-    { label: `Access & Safety (${access}) ×${accessMult}`, amount: (rawAreaCost * siteMult + flatFee) * (accessMult - 1) },
+    {
+      label: `3D Field Capture — ${highPrec ? 'Terrestrial TLS Only (±2mm)' : 'Hybrid TLS Control + SLAM Infill (±5–10mm)'} (${area} sqm)`,
+      amount: baseFieldCapture,
+    },
+    {
+      label: `Site Environment (${complexity}) ×${siteMult}`,
+      amount: rawAreaCost * accuracyMult * (siteMult - 1),
+    },
+    {
+      label: 'Mobilisation & Control Setup',
+      amount: flatFee,
+    },
+    {
+      label: `Access & Safety (${access}) ×${accessMult}`,
+      amount: (fieldScanBase + flatFee) * (accessMult - 1),
+    },
     ...deliverableLines,
     travelLine,
   ];
@@ -312,7 +369,7 @@ export function calculateEstimateRange(config: PricingConfig, input: QuoteInput)
   const bucketKey = Number(input.areaBucket || input.area);
   const bucket = areaUnknown ? AREA_BUCKETS[bucketKey] || AREA_BUCKETS[Number(input.area)] : null;
 
-  const midArea = bucket ? bucket.mid : Number(input.area) || 0;
+  const midArea = bucket ? bucket.mid : Math.max(0, Number(input.area) || 0);
   const midPoint = calculatePoint(config, { ...input, area: midArea });
 
   let low: number;
@@ -364,6 +421,7 @@ export function calculateQuote(
     access: extras?.access,
     accuracy: extras?.accuracy,
     bimLevel: extras?.bimLevel,
+    systems: extras?.systems,
     areaUnknown: extras?.areaUnknown,
     areaBucket: extras?.areaBucket,
     baseRate: overrides?.baseRate,

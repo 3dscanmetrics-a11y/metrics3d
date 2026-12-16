@@ -236,9 +236,13 @@
                             <div class="calc-field-row">
                                 <label for="q-accuracy">Required Level of Accuracy <span style="color:var(--primary-cyan)">*Affects Estimate</span></label>
                                 <select id="q-accuracy">
-                                    <option value="Standard">Standard (± 10mm to 15mm)</option>
-                                    <option value="High Precision">High Precision (± 2mm to 5mm)</option>
+                                    <option value="Standard">Standard — Hybrid TLS Control + SLAM Infill (±5mm to 10mm) · Faster Capture</option>
+                                    <option value="High Precision">High Precision — Terrestrial TLS Only (±2mm) · Engineering Grade</option>
                                 </select>
+                                <p style="font-size: 0.8rem; color: var(--text-muted); margin-top: 6px; line-height: 1.45;">
+                                    <strong>Standard (Hybrid):</strong> Establishes a Terrestrial Laser Scanner (TLS) survey control backbone and infills rapidly with mobile SLAM — faster on-site turnaround for commercial, retail, warehouses, and as-built floor plans.<br>
+                                    <strong>High Precision (Strict TLS):</strong> Terrestrial scanning only — recommended for industrial plants, MEP tie-ins, structural fabrication, and deformation tolerances.
+                                </p>
                             </div>
                             <div class="calc-field-row">
                                 <label for="q-control">Survey Coordination</label>
