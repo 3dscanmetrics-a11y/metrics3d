@@ -132,7 +132,6 @@
         // Deliverables
         const deliverables = [
             { id: 'raw', tag: 'Base', label: 'Raw Point Cloud', add: 0.0 },
-            { id: 'viewer', tag: '+10%', label: 'Web-based Viewer (TruView)', add: 0.1 },
             { id: 'cad', tag: '+50%', label: '2D CAD Drawings', add: 0.5 },
             { id: 'topo', tag: '+40%', label: 'Topographical Survey/Mesh', add: 0.4 },
             { id: 'bim', tag: 'LOD', label: '3D BIM Model', add: 0.0 } // Value calculated dynamically based on LOD
@@ -957,7 +956,6 @@
             let chosenLabels = [];
             if (typeof selectedDelivs !== 'undefined') {
                 if (selectedDelivs.has('raw')) chosenLabels.push('Raw Point Cloud');
-                if (selectedDelivs.has('viewer')) chosenLabels.push('Web-based Viewer');
                 if (selectedDelivs.has('cad')) chosenLabels.push('2D CAD Drawings');
                 if (selectedDelivs.has('topo')) chosenLabels.push('Topographical Survey');
                 if (selectedDelivs.has('bim')) {
@@ -1324,13 +1322,13 @@
             return "We operate across South Africa! We have dedicated teams servicing Johannesburg, Cape Town, Durban, Pretoria, and Port Elizabeth.";
         }
         else if (query.includes('deliverable') || query.includes('format') || query.includes('file') || query.includes('get')) {
-            return "We can deliver Raw Point Clouds (via our Cloud Viewer), 2D CAD Drawings, or full 3D BIM/Revit models depending on your project needs.";
+            return "We deliver Registered Point Clouds (.E57 / .RCP / .LAS), 2D CAD Floor Plans & Elevations (.DWG), Topographical Meshes, and 3D Revit BIM models (.RVT) depending on your project scope.";
         }
         else if (query.includes('accurate') || query.includes('accuracy') || query.includes('precision') || query.includes('tolerance')) {
             return "We offer two survey-grade workflows: Standard Hybrid (Terrestrial TLS control backbone + rapid mobile SLAM infill, ±5–10mm) for fast commercial and as-built capture, and High Precision (Terrestrial TLS only, ±2mm) for industrial plants, MEP tie-ins, and engineering tolerances.";
         }
         else if (query.includes('software') || query.includes('program') || query.includes('view') || query.includes('cad')) {
-            return "You don't need any special software! We deliver point clouds via a highly intuitive, browser-based cloud platform where you can measure, crop, and share instantly.";
+            return "We deliver industry-standard formats compatible with Autodesk ReCap, Revit, AutoCAD, Civil 3D, Bentley, and free desktop viewers like CloudCompare — so your engineering team can open, measure, and work with the point clouds right away.";
         }
         else if (query.includes('hello') || query.includes('hi') || query.includes('hey')) {
             return "Hello there! Let me know if you have any questions about our 3D scanning services.";

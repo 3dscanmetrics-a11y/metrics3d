@@ -219,7 +219,7 @@ test('all line items are non-negative and sum(lines) equals fieldCost + processi
 
   for (const input of testCases) {
     const res = calculatePoint(DEFAULT_PRICING, input);
-    assert.ok(res.lines.length >= 5);
+    assert.ok(res.lines.length >= 3);
     for (const line of res.lines) {
       assert.ok(
         line.amount >= 0,
@@ -233,6 +233,61 @@ test('all line items are non-negative and sum(lines) equals fieldCost + processi
       `sum(lines)=${sumLines} !== fieldCost+processingCost=${expectedSum}`
     );
   }
+});
+
+test('clean executive line items omit internal multipliers, omit R0.00/zero access clutter, and format area with ASCII spaces', () => {
+  const stdAccess = calculatePoint(DEFAULT_PRICING, {
+    area: 5000,
+    complexity: 'Commercial/Retail/Residential',
+    access: 'Standard business hours only',
+    deliverables: ['raw', 'cad'],
+    accuracy: 'Standard',
+  });
+
+  // Standard business hours omits Site Access & Safety Allowance -> 3 clean lines
+  assert.equal(stdAccess.lines.length, 3);
+  assert.equal(
+    stdAccess.lines[0].label,
+    '3D Field Capture — Hybrid TLS Control + SLAM Infill (±5–10mm) (5 000 m² · Commercial/Retail/Residential)'
+  );
+  assert.equal(stdAccess.lines[1].label, 'Mobilisation & Survey Control Setup');
+  assert.equal(stdAccess.lines[2].label, 'Point Cloud Registration & Deliverables');
+
+  const plantAccess = calculatePoint(DEFAULT_PRICING, {
+    area: 12500,
+    complexity: 'Industrial Facility / Plant',
+    access: 'After-hours / Weekend work required',
+    deliverables: ['raw', 'bim'],
+    bimLevel: '300',
+    systems: ['architectural', 'mep'],
+    accuracy: 'High Precision',
+  });
+
+  // Non-standard access includes Site Access & Safety Allowance -> 4 clean lines
+  assert.equal(plantAccess.lines.length, 4);
+  assert.equal(
+    plantAccess.lines[0].label,
+    '3D Field Capture — Terrestrial TLS Only (±2mm) (12 500 m² · Industrial Facility / Plant)'
+  );
+  assert.equal(plantAccess.lines[2].label, 'Site Access & Safety Allowance (After-hours / Weekend work required)');
+  assert.ok(plantAccess.lines[2].amount > 0);
+  assert.equal(plantAccess.lines[3].label, 'Point Cloud Registration & Deliverables (LOD 300)');
+
+  for (const res of [stdAccess, plantAccess]) {
+    for (const line of res.lines) {
+      assert.ok(line.amount > 0, `Expected strictly positive line item, got ${line.amount} for "${line.label}"`);
+      assert.ok(!line.label.includes('×'), `Unexpected multiplier symbol in "${line.label}"`);
+      assert.ok(!line.label.includes('Mult:'), `Unexpected Mult: text in "${line.label}"`);
+      assert.ok(!line.label.includes('R0.00'), `Unexpected R0.00 in "${line.label}"`);
+      assert.ok(!line.label.includes('LOD n/a'), `Unexpected LOD n/a in "${line.label}"`);
+      assert.ok(!line.label.includes('\u00A0'), `Unexpected NBSP in "${line.label}"`);
+    }
+    const sum = res.lines.reduce((acc, l) => acc + l.amount, 0);
+    assert.ok(Math.abs(sum - (res.fieldCost + res.processingCost)) < 0.01);
+  }
+
+  // Legacy 'viewer' multiplier retained for D1 backwards compatibility
+  assert.equal(DEFAULT_PRICING.deliverable_multipliers.viewer, 0.1);
 });
 
 test('fieldDays is faster on Standard Hybrid (2d) vs Strict TLS (4d) at 5,000 m², while processDays stays equal (6d with CAD)', () => {

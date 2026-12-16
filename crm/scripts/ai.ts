@@ -8,7 +8,7 @@ export async function extractMetricsFromRFP(textContext: string) {
     Read the following email body and/or attached RFP text.
     Extract the total area (in square meters). If it is in sq ft, convert to sqm (1 sqft = 0.0929 sqm). If not explicitly stated, estimate it based on the dimensions or scope described, but try to find the exact number.
     Extract the complexity of the site (Options: "Standard", "Civil Infrastructure", "Industrial Facility / Plant", "Mining (Surface)", "Mining (Underground)").
-    Extract the requested deliverables (Options: "viewer", "cad", "topo", "bim"). If they want 2D models/drawings, select "cad". If they want 3D models/Revit/BIM, select "bim".
+    Extract the requested deliverables (Options: "raw", "cad", "topo", "bim"). If they want 2D models/drawings, select "cad". If they want 3D models/Revit/BIM, select "bim".
     Extract the client's name, company, and project name if available.
     
     Respond STRICTLY in the following JSON format, with no markdown formatting or extra text:
@@ -18,7 +18,7 @@ export async function extractMetricsFromRFP(textContext: string) {
       "project": "Sandton Mall Upgrade",
       "area": 15000,
       "complexity": "Standard",
-      "deliverables": ["viewer", "cad", "bim"]
+      "deliverables": ["raw", "cad", "bim"]
     }
 
     RFP TEXT:

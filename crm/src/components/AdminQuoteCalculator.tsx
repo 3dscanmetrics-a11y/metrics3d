@@ -30,7 +30,6 @@ import SendEmailModal from './SendEmailModal';
 // Deliverables matching the public calculator 1-to-1
 const PUBLIC_DELIVERABLES = [
   { id: 'raw', tag: 'Base', label: 'Raw Point Cloud (.E57 / .LAS)', add: 0.0 },
-  { id: 'viewer', tag: '+10%', label: 'Web-based Viewer (TruView)', add: 0.1 },
   { id: 'cad', tag: '+50%', label: '2D CAD Drawings (.DWG)', add: 0.5 },
   { id: 'topo', tag: '+40%', label: 'Topographical Survey / Mesh', add: 0.4 },
   { id: 'bim', tag: 'LOD Dependent', label: '3D BIM Model (.RVT)', add: 1.2 },
@@ -94,7 +93,7 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Convert Set to Array of deliverable IDs ('raw', 'viewer', 'cad', 'topo', 'bim')
+  // Convert Set to Array of deliverable IDs ('raw', 'cad', 'topo', 'bim')
   const deliverablesArray = useMemo(() => Array.from(selectedDelivs), [selectedDelivs]);
 
   // Live real-time pricing calculation matching public pricing engine 1-to-1
@@ -221,7 +220,7 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
     formData.append('name', name);
     formData.append('company', company);
     formData.append('email', email);
-    formData.append('project', project || '3D Laser Scanning Scoping Project');
+    formData.append('project', project || '3D Laser Scanning Project');
     formData.append('area', String(areaUnknown ? range.area : area));
     formData.append('areaUnknown', String(areaUnknown));
     formData.append('areaBucket', String(areaBucket));
@@ -444,7 +443,7 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
             </div>
             <p className="text-[10px] text-gray-400 mt-1">
               {travelAccommodationCost === 0
-                ? '✓ Local Gauteng / JHB site (R0.00 Travel & Accommodation)'
+                ? '✓ Local Gauteng / JHB site (Included)'
                 : `+${formatZAR(travelAccommodationCost)} bundled travel & site accommodation surcharge`}
             </p>
           </div>
@@ -760,7 +759,7 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
                   </div>
                   <div className="flex justify-between text-amber-300">
                     <span>Travel & Accommodation:</span>
-                    <span>{travelAccommodationCost === 0 ? 'Included (R0.00)' : `+${formatZAR(travelAccommodationCost)}`}</span>
+                    <span>{travelAccommodationCost === 0 ? 'Included' : `+${formatZAR(travelAccommodationCost)}`}</span>
                   </div>
                 </div>
               </div>
@@ -798,7 +797,9 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
                   itemizedLines.map((line, idx) => (
                     <div key={idx} className="px-3 py-1.5 flex items-center justify-between">
                       <span className="text-gray-600 truncate pr-2">{line.label}</span>
-                      <span className="font-bold text-gray-900">{line.amount === 0 ? 'R0.00' : formatZAR(line.amount)}</span>
+                      <span className={line.amount === 0 ? 'font-medium text-gray-500' : 'font-bold text-gray-900'}>
+                        {line.amount === 0 ? 'Included' : formatZAR(line.amount)}
+                      </span>
                     </div>
                   ))
                 )}

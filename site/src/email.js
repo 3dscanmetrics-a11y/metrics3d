@@ -1533,7 +1533,7 @@ function formatSiteArea(p) {
 
 function formatDeliverable(code, bimLod) {
   if (code === 'raw') return 'Raw Point Cloud (.RCP / .E57)';
-  if (code === 'viewer') return 'Web Viewer (TruView)';
+  if (code === 'viewer') return 'Web-Based 3D Viewer (Legacy)';
   if (code === 'cad') return '2D CAD Drawings';
   if (code === 'topo') return 'Topographical Survey / Mesh';
   if (code === 'bim') {

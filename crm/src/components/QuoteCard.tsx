@@ -55,7 +55,7 @@ function deliverableList(raw: unknown) {
   return list
     .map((d: string) => {
       if (d === 'raw') return 'Raw Point Cloud (.E57)';
-      if (d === 'viewer') return 'Web Viewer (TruView)';
+      if (d === 'viewer') return 'Web-Based Viewer (Legacy)';
       if (d === 'cad') return '2D CAD Floor Plans (.DWG)';
       if (d === 'topo') return 'Topographical Survey / Mesh';
       if (d === 'bim') return '3D Revit Model (.RVT)';

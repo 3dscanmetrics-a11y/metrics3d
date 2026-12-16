@@ -246,29 +246,33 @@ export function calculatePoint(config, input) {
   const baseProcessDays = Math.max(1, Math.ceil((area / 1500) * siteMult));
   const processDays = Math.max(1, Math.ceil(baseProcessDays * processRatio));
 
-  const baseFieldCapture = rawAreaCost * accuracyMult;
+  const areaFormatted = String(Math.round(area)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  const accessSurcharge = (fieldScanBase + flatFee) * (accessMult - 1);
+
   const lines = [
     {
-      label: `3D Field Capture — ${highPrec ? 'Terrestrial TLS Only (±2mm)' : 'Hybrid TLS Control + SLAM Infill (±5–10mm)'} (${area} sqm)`,
-      amount: baseFieldCapture,
+      label: `3D Field Capture — ${highPrec ? 'Terrestrial TLS Only (±2mm)' : 'Hybrid TLS Control + SLAM Infill (±5–10mm)'} (${areaFormatted} m² · ${complexity})`,
+      amount: fieldScanBase,
     },
     {
-      label: `Site Environment (${complexity}) ×${siteMult}`,
-      amount: rawAreaCost * accuracyMult * (siteMult - 1),
-    },
-    {
-      label: 'Mobilisation & Control Setup',
+      label: 'Mobilisation & Survey Control Setup',
       amount: flatFee,
     },
-    {
-      label: `Access & Safety (${access}) ×${accessMult}`,
-      amount: (fieldScanBase + flatFee) * (accessMult - 1),
-    },
-    {
-      label: `Processing & Deliverables (LOD ${hasBim ? bimLevel : 'n/a'})`,
-      amount: processingCost,
-    },
   ];
+
+  if (accessSurcharge > 0) {
+    lines.push({
+      label: `Site Access & Safety Allowance (${access})`,
+      amount: accessSurcharge,
+    });
+  }
+
+  lines.push({
+    label: hasBim
+      ? `Point Cloud Registration & Deliverables (LOD ${bimLevel})`
+      : 'Point Cloud Registration & Deliverables',
+    amount: processingCost,
+  });
 
   return {
     amount: mid,

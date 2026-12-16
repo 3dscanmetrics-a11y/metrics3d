@@ -27,7 +27,12 @@ const ACCURACY = [
   { value: 'High Precision', label: 'High Precision — Strict TLS Only (±2mm) · 1.20x Field' },
 ];
 const LOD = ['100', '200', '300', '400'];
-const DELIVS = ['raw', 'viewer', 'cad', 'topo', 'bim'];
+const DELIVS = [
+  { id: 'raw', label: 'Raw Point Cloud' },
+  { id: 'cad', label: '2D CAD' },
+  { id: 'topo', label: 'Topo / Mesh' },
+  { id: 'bim', label: '3D BIM' },
+];
 const SYSTEMS = [
   { id: 'architectural', label: 'Architectural (Base)' },
   { id: 'structural', label: 'Structural (+25%)' },
@@ -519,12 +524,22 @@ export default function QuoteEditor({ lead, onSaveSuccess }: { lead: LeadProps; 
           <div>
             <p className="text-xs font-medium text-gray-600 mb-1">Deliverables</p>
             <div className="flex flex-wrap gap-2">
-              {DELIVS.map((id) => (
-                <label key={id} className="text-xs flex items-center gap-1 border rounded px-2 py-1 bg-white cursor-pointer">
-                  <input type="checkbox" checked={deliverables.includes(id)} onChange={() => toggleDeliv(id)} />
-                  {id}
+              {DELIVS.map((d) => (
+                <label key={d.id} className="text-xs flex items-center gap-1 border rounded px-2 py-1 bg-white cursor-pointer">
+                  <input type="checkbox" checked={deliverables.includes(d.id)} onChange={() => toggleDeliv(d.id)} />
+                  {d.label}
                 </label>
               ))}
+              {deliverables.includes('viewer') && (
+                <button
+                  type="button"
+                  onClick={() => toggleDeliv('viewer')}
+                  title="Remove legacy Web Viewer option from this quote"
+                  className="text-xs flex items-center gap-1 border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 font-semibold rounded px-2 py-1 cursor-pointer transition-colors"
+                >
+                  <span>Legacy: Web Viewer ×</span>
+                </button>
+              )}
             </div>
 
             {deliverables.includes('bim') && (
@@ -705,7 +720,9 @@ export default function QuoteEditor({ lead, onSaveSuccess }: { lead: LeadProps; 
             itemizedLines.map((line, idx) => (
               <div key={idx} className={`px-4 py-2 flex items-center justify-between ${idx % 2 === 1 ? 'bg-slate-50/50' : ''}`}>
                 <span className="text-gray-700 font-medium">{line.label}</span>
-                <span className="font-bold text-gray-900">{line.amount === 0 ? 'R0.00' : formatZAR(line.amount)}</span>
+                <span className={line.amount === 0 ? 'font-medium text-gray-500' : 'font-bold text-gray-900'}>
+                  {line.amount === 0 ? 'Included' : formatZAR(line.amount)}
+                </span>
               </div>
             ))
           )}

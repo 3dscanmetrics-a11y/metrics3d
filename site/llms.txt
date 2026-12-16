@@ -18,7 +18,7 @@
 ## Technical Specifications & Deliverables
 - **Accuracy:** ±2mm survey-grade point cloud registration, tie-in to local or national coordinate systems (Hartebeesthoek94 / Lo grids).
 - **Mobilisation:** 24–48h Gauteng mobilisation; rapid nationwide South Africa & SADC Cross-Border Deployment.
-- **Deliverable Formats:** `.RCP`, `.E57`, `.LAS` (registered point clouds), `.RVT` (Autodesk Revit BIM LOD 200–500), `.DWG` (2D CAD as-built plans, sections, elevations), `.STEP`/`.IGES` (reverse-engineered CAD), plus browser-based point cloud viewers.
+- **Deliverable Formats:** `.RCP`, `.E57`, `.LAS` (registered point clouds), `.RVT` (Autodesk Revit BIM LOD 200–500), `.DWG` (2D CAD as-built plans, sections, elevations), `.STEP`/`.IGES` (reverse-engineered CAD), and topographical meshes.
 
 ## Industries Served
 - [Property Development & Commercial Architecture](https://www.3dscanmetrics.co.za/industry-property-development)

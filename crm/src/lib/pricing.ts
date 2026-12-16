@@ -233,9 +233,20 @@ export function calculatePoint(config: PricingConfig, input: QuoteInput) {
   const delivMults = cfg.deliverable_multipliers || DEFAULT_PRICING.deliverable_multipliers;
   let processingMult = processingBase;
 
+  const hasRaw = deliverables.some((d) => String(d).toLowerCase().includes('raw'));
+
+  const discLabels: string[] = [];
+  if (systems.includes('architectural')) discLabels.push('Architectural');
+  if (systems.includes('structural')) discLabels.push('Structural');
+  if (systems.includes('mep')) discLabels.push('MEP Services');
+  if (systems.includes('site')) discLabels.push('Site / Civil');
+  const discList = discLabels.join(', ');
+
   const deliverableLines: { label: string; amount: number }[] = [
     {
-      label: `Base Point Cloud Scoping & Registration`,
+      label: hasRaw
+        ? 'Point Cloud Registration, Alignment & Delivery (.E57 / .RCP / .LAS)'
+        : 'Point Cloud Registration & Control Alignment',
       amount: rawAreaCost * processingBase,
     },
   ];
@@ -243,10 +254,6 @@ export function calculatePoint(config: PricingConfig, input: QuoteInput) {
   for (const id of deliverables) {
     const lower = id.toLowerCase();
     if (lower.includes('raw')) {
-      deliverableLines.push({
-        label: `Deliverable: Raw Point Cloud (.E57 / .LAS)`,
-        amount: 0,
-      });
       continue;
     }
 
@@ -254,31 +261,31 @@ export function calculatePoint(config: PricingConfig, input: QuoteInput) {
     if (isBimDeliverable(id)) {
       add = Number(delivMults.bim ?? 1.2) * disciplineMult * lodMult;
       deliverableLines.push({
-        label: `Deliverable: 3D BIM Model (.RVT) - LOD ${bimLevel} (Mult: ×${lodMult})`,
+        label: `3D Revit BIM Model (.RVT) — LOD ${bimLevel}${discList ? ` (${discList})` : ''}`,
         amount: rawAreaCost * add,
       });
     } else if (isCadDeliverable(id)) {
       add = Number(delivMults.cad ?? 0.5);
       deliverableLines.push({
-        label: `Deliverable: 2D CAD Floor Plans & Elevations (.DWG)`,
+        label: '2D CAD Floor Plans & Elevations (.DWG)',
         amount: rawAreaCost * add,
       });
     } else if (lower.includes('topo')) {
       add = Number(delivMults.topo ?? 0.4);
       deliverableLines.push({
-        label: `Deliverable: Topographical Survey / Mesh`,
+        label: 'Topographical Survey & 3D Surface Mesh',
         amount: rawAreaCost * add,
       });
     } else if (lower.includes('viewer')) {
       add = Number(delivMults.viewer ?? 0.1);
       deliverableLines.push({
-        label: `Deliverable: Web-based Viewer (TruView)`,
+        label: 'Web-Based 3D Point Cloud Viewer',
         amount: rawAreaCost * add,
       });
     } else if (delivMults[id] != null) {
       add = Number(delivMults[id]);
       deliverableLines.push({
-        label: `Deliverable: ${id}`,
+        label: `Deliverable — ${id}`,
         amount: rawAreaCost * add,
       });
     }
@@ -319,32 +326,41 @@ export function calculatePoint(config: PricingConfig, input: QuoteInput) {
   const baseProcessDays = Math.max(1, Math.ceil((area / 1500) * siteMult));
   const processDays = Math.max(1, Math.ceil(baseProcessDays * processRatio));
 
+  const areaFormatted = String(Math.round(area)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  const accessSurcharge = (fieldScanBase + flatFee) * (accessMult - 1);
+
   const travelLine =
     travelAccomCost > 0
-      ? { label: `Travel & Accommodation Surcharge`, amount: travelAccomCost }
-      : { label: `Travel & Accommodation (Included / Local)`, amount: 0 };
+      ? { label: 'Travel & Accommodation Allowance', amount: travelAccomCost }
+      : { label: 'Travel & Accommodation (Local — Gauteng)', amount: 0 };
 
-  const baseFieldCapture = rawAreaCost * accuracyMult;
-  const lines = [
+  const formatAccessLabel = (rawAccess: string): string => {
+    const lower = rawAccess.toLowerCase();
+    if (lower.includes('simultaneous') || lower.includes('operational plant')) {
+      return 'Operational Plant / Mine Site (SIMOPS)';
+    }
+    return rawAccess;
+  };
+
+  const lines: { label: string; amount: number }[] = [
     {
-      label: `3D Field Capture — ${highPrec ? 'Terrestrial TLS Only (±2mm)' : 'Hybrid TLS Control + SLAM Infill (±5–10mm)'} (${area} sqm)`,
-      amount: baseFieldCapture,
+      label: `3D Field Capture — ${highPrec ? 'Terrestrial TLS Only (±2mm)' : 'Hybrid TLS Control + SLAM Infill (±5–10mm)'} (${areaFormatted} m² · ${complexity})`,
+      amount: fieldScanBase,
     },
     {
-      label: `Site Environment (${complexity}) ×${siteMult}`,
-      amount: rawAreaCost * accuracyMult * (siteMult - 1),
-    },
-    {
-      label: 'Mobilisation & Control Setup',
+      label: 'Mobilisation & Survey Control Setup',
       amount: flatFee,
     },
-    {
-      label: `Access & Safety (${access}) ×${accessMult}`,
-      amount: (fieldScanBase + flatFee) * (accessMult - 1),
-    },
-    ...deliverableLines,
-    travelLine,
   ];
+
+  if (accessSurcharge > 0) {
+    lines.push({
+      label: `Site Access & Safety Allowance — ${formatAccessLabel(access)}`,
+      amount: accessSurcharge,
+    });
+  }
+
+  lines.push(...deliverableLines, travelLine);
 
   return {
     amount: mid,

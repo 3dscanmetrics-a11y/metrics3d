@@ -124,8 +124,8 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
       });
 
       const formattedDelivs = delivList.map((d: string) => {
-        if (d === 'raw') return 'Raw Point Cloud (.E57)';
-        if (d === 'viewer') return 'Web Viewer (TruView)';
+        if (d === 'raw') return 'Registered Point Cloud (.E57 / .RCP / .LAS)';
+        if (d === 'viewer') return 'Web-Based 3D Point Cloud Viewer';
         if (d === 'cad') return '2D CAD Floor Plans (.DWG)';
         if (d === 'topo') return 'Topographical Survey / Mesh';
         if (d === 'bim') return `3D Revit Model (LOD ${bimLevel})`;
@@ -218,7 +218,7 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
 
       } else {
         const rawLines = estRange.breakdown.lines;
-        quoteTotal = Number(lead.quoteTotal) || estRange.mid;
+        quoteTotal = resolved.finalPrice || estRange.mid;
         const sumRaw = rawLines.reduce((acc, l) => acc + (l.amount || 0), 0);
 
         // Proportionally scale line items so table sum matches firm quoteTotal down to the cent
@@ -273,20 +273,37 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
           doc.fillColor('#334155').fontSize(8).font('Helvetica');
           doc.text(line.label, 48, y + 3, { width: 330 });
 
-          let statusText = 'Itemized';
+          let statusText = 'Scope Item';
           const lowerLabel = line.label.toLowerCase();
-          if (line.amount === 0) {
+          if (lowerLabel.includes('travel')) {
+            statusText = 'Logistics';
+          } else if (line.amount === 0) {
             statusText = lowerLabel.includes('free') ? 'Free (<=30km)' : 'Included';
-          } else if (lowerLabel.includes('site') || lowerLabel.includes('field capture')) {
+          } else if (
+            lowerLabel.includes('field capture') ||
+            lowerLabel.includes('mobilisation') ||
+            lowerLabel.includes('site access')
+          ) {
             statusText = 'Fieldwork';
-          } else if (lowerLabel.includes('deliverable')) {
+          } else if (
+            lowerLabel.includes('registration') ||
+            lowerLabel.includes('2d cad') ||
+            lowerLabel.includes('bim') ||
+            lowerLabel.includes('topographical') ||
+            lowerLabel.includes('viewer') ||
+            lowerLabel.includes('deliverable')
+          ) {
             statusText = 'Deliverable';
           }
 
           doc.fillColor('#64748b').fontSize(7.5).text(statusText, 380, y + 3.5, { width: 80, align: 'center' });
 
-          const costStr = line.amount === 0 ? 'R0.00' : formatZAR(line.amount);
-          doc.fillColor('#0f172a').fontSize(8).font(line.amount > 0 ? 'Helvetica-Bold' : 'Helvetica').text(costStr, 465, y + 3, { width: 80, align: 'right' });
+          const costStr = line.amount === 0 ? 'Included' : formatZAR(line.amount);
+          doc
+            .fillColor(line.amount === 0 ? '#64748b' : '#0f172a')
+            .fontSize(8)
+            .font(line.amount > 0 ? 'Helvetica-Bold' : 'Helvetica')
+            .text(costStr, 465, y + 3, { width: 80, align: 'right' });
 
           y += rowHeight;
         });
