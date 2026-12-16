@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { handleQuote, sanitizeEditablePayload, resolveFromEmail } from '../src/quote.js';
+import {
+  handleQuote,
+  sanitizeEditablePayload,
+  resolveFromEmail,
+  extractRequestOrigin,
+} from '../src/quote.js';
 import { createEditToken } from '../src/token.js';
 
 function createMockDb(initialLeads = [], { forceUpdateChanges, failLogsTable = false } = {}) {
@@ -494,6 +499,7 @@ test('sanitizeEditablePayload only allows calculator fields and maps site_locati
     token: 'should-strip',
     leadId: 'should-strip',
     _verification: { tier: 'instant' },
+    _origin: { ip: '105.245.10.22', city: 'Pretoria', isp: 'Vodacom' },
     hp_website: 'spam',
     formElapsedMs: 12000,
     __proto__: {},
@@ -1138,4 +1144,349 @@ test('PUT /api/quote enforces max 3 self-service edits per lead (429) and reject
   assert.equal(fourthPut.status, 429);
   const fourthData = await fourthPut.json();
   assert.match(fourthData.error, /Maximum self-service edits reached/i);
+});
+
+function createCfRequest(url, init, cf) {
+  const req = new Request(url, init);
+  if (cf !== undefined) {
+    Object.defineProperty(req, 'cf', {
+      value: cf,
+      configurable: true,
+      enumerable: true,
+    });
+  }
+  return req;
+}
+
+test('extractRequestOrigin parses Cloudflare request.cf metadata, sanitizes control chars/length, and returns null when empty', () => {
+  const cfReq = createCfRequest(
+    'https://www.3dscanmetrics.co.za/api/quote',
+    {
+      method: 'POST',
+      headers: {
+        'CF-Connecting-IP': '105.245.10.22',
+      },
+    },
+    {
+      city: 'Pretoria',
+      region: 'Gauteng',
+      country: 'ZA',
+      asn: 36994,
+      asOrganization: 'Vodacom',
+      timezone: 'Africa/Johannesburg',
+    }
+  );
+
+  assert.deepEqual(extractRequestOrigin(cfReq), {
+    ip: '105.245.10.22',
+    city: 'Pretoria',
+    region: 'Gauteng',
+    country: 'ZA',
+    asn: 'AS36994',
+    isp: 'Vodacom',
+    timezone: 'Africa/Johannesburg',
+  });
+
+  // Handles x-forwarded-for fallback, existing AS prefix, control chars, and length cap <= 120
+  const dirtyReq = createCfRequest(
+    'https://www.3dscanmetrics.co.za/api/quote',
+    {
+      method: 'POST',
+      headers: {
+        'x-forwarded-for': ' 197.81.20.5 , 10.0.0.1 ',
+      },
+    },
+    {
+      city: 'Cape\r\nTown\x00',
+      region: 'Western\tCape',
+      country: 'ZA',
+      asn: 'as3741',
+      asOrganization: `ISP-${'X'.repeat(160)}`,
+      timezone: 'Africa/Johannesburg',
+    }
+  );
+  const dirtyOrigin = extractRequestOrigin(dirtyReq);
+  assert.equal(dirtyOrigin.ip, '197.81.20.5');
+  assert.equal(dirtyOrigin.city, 'Cape Town');
+  assert.equal(dirtyOrigin.region, 'Western Cape');
+  assert.equal(dirtyOrigin.asn, 'AS3741');
+  assert.ok(dirtyOrigin.isp.length <= 120);
+  assert.doesNotMatch(dirtyOrigin.city, /[\x00-\x1f\x7f]/);
+
+  // Returns null when ip, city, region, country, and isp are all empty
+  const emptyReq = createCfRequest(
+    'https://www.3dscanmetrics.co.za/api/quote',
+    { method: 'POST' },
+    { timezone: 'Africa/Johannesburg', asn: 36994 }
+  );
+  assert.equal(extractRequestOrigin(emptyReq), null);
+  assert.equal(extractRequestOrigin(new Request('https://www.3dscanmetrics.co.za/api/quote')), null);
+});
+
+test('POST (instant, manual_review, flagged), PUT, and GET keep Cloudflare origin telemetry strictly admin-only', async () => {
+  const db = createMockDb();
+  const env = {
+    DB: db,
+    EDIT_TOKEN_SECRET: 'test-secret-origin-telemetry-555',
+    RESEND_API_KEY: 're_test_key',
+    LEAD_NOTIFY_EMAIL: 'isaiah@3dscanmetrics.co.za',
+  };
+
+  const cfInstant = {
+    city: 'Pretoria',
+    region: 'Gauteng',
+    country: 'ZA',
+    asn: 36994,
+    asOrganization: 'Vodacom',
+    timezone: 'Africa/Johannesburg',
+  };
+  const cfPut = {
+    city: 'Centurion',
+    region: 'Gauteng',
+    country: 'ZA',
+    asn: 3741,
+    asOrganization: 'Internet Solutions',
+    timezone: 'Africa/Johannesburg',
+  };
+
+  const sentEmails = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    sentEmails.push(JSON.parse(init.body));
+    return { ok: true, json: async () => ({ id: `email-${sentEmails.length}` }) };
+  };
+
+  try {
+    // 1. Instant POST
+    const instantCtx = createCtx();
+    const instantRes = await handleQuote(
+      createCfRequest(
+        'https://www.3dscanmetrics.co.za/api/quote',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'CF-Connecting-IP': '105.245.10.22',
+          },
+          body: JSON.stringify({
+            email: 'ops@geomatics-client.co.za',
+            phone: '+27 82 555 0177',
+            contact: 'Mpho',
+            company: 'GeoClient SA',
+            project: 'Durban Harbour Berth Scan',
+            location: 'Durban, KZN',
+            area: '1400',
+            complexity: 'Industrial Facility / Plant',
+            deliverables: ['raw', 'cad'],
+            _origin: { ip: '1.2.3.4', city: 'SpoofCity', isp: 'SpoofISP' },
+          }),
+        },
+        cfInstant
+      ),
+      env,
+      instantCtx
+    );
+    assert.equal(instantRes.status, 200);
+    const instantJson = await instantRes.json();
+    assert.equal(instantJson.mode, 'instant');
+    assert.doesNotMatch(JSON.stringify(instantJson), /105\.245\.10\.22|Vodacom|AS36994|Pretoria|_origin/);
+    await instantCtx.flush();
+
+    const instantLead = db.leads.get(instantJson.leadId);
+    const instantStored = JSON.parse(instantLead.payload_json);
+    assert.deepEqual(instantStored._origin, {
+      ip: '105.245.10.22',
+      city: 'Pretoria',
+      region: 'Gauteng',
+      country: 'ZA',
+      asn: 'AS36994',
+      isp: 'Vodacom',
+      timezone: 'Africa/Johannesburg',
+    });
+
+    assert.equal(sentEmails.length, 2);
+    const [instantClientEmail, instantAdminEmail] = sentEmails;
+    // Admin email has full Submission Network card
+    assert.match(instantAdminEmail.html, /SUBMISSION NETWORK &middot; ADMIN ONLY/);
+    assert.match(instantAdminEmail.html, /Pretoria, Gauteng, ZA/);
+    assert.match(instantAdminEmail.html, /Vodacom \(AS36994\)/);
+    assert.match(instantAdminEmail.html, /105\.245\.10\.22/);
+    assert.match(instantAdminEmail.text, /SUBMISSION NETWORK \(Admin Only\)/);
+    assert.match(instantAdminEmail.text, /Vodacom \(AS36994\)/);
+    assert.doesNotMatch(instantAdminEmail.html, /SpoofCity|SpoofISP/);
+    // Client email MUST NOT leak any telemetry
+    assert.doesNotMatch(instantClientEmail.html, /105\.245\.10\.22|Vodacom|AS36994|Pretoria|_origin|SUBMISSION NETWORK/i);
+    assert.doesNotMatch(instantClientEmail.text, /105\.245\.10\.22|Vodacom|AS36994|Pretoria|_origin|SUBMISSION NETWORK/i);
+
+    // 2. GET /api/quote strips _origin via sanitizeEditablePayload
+    const editToken = await createEditToken(env, instantJson.leadId);
+    const getRes = await handleQuote(
+      new Request(
+        `https://www.3dscanmetrics.co.za/api/quote?id=${encodeURIComponent(instantJson.leadId)}&token=${encodeURIComponent(editToken)}`,
+        { method: 'GET' }
+      ),
+      env,
+      createCtx()
+    );
+    assert.equal(getRes.status, 200);
+    const getData = await getRes.json();
+    assert.equal(getData.payload._origin, undefined);
+    assert.doesNotMatch(JSON.stringify(getData), /105\.245\.10\.22|Vodacom|AS36994|Pretoria|_origin/);
+
+    // 3. PUT /api/quote updates _origin in D1 and sends to admin email ONLY
+    sentEmails.length = 0;
+    const putCtx = createCtx();
+    const putRes = await handleQuote(
+      createCfRequest(
+        'https://www.3dscanmetrics.co.za/api/quote',
+        {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            'CF-Connecting-IP': '197.81.20.88',
+          },
+          body: JSON.stringify({
+            leadId: instantJson.leadId,
+            token: editToken,
+            email: 'ops@geomatics-client.co.za',
+            phone: '+27 82 555 0177',
+            contact: 'Mpho',
+            company: 'GeoClient SA',
+            project: 'Durban Harbour Berth Scan Rev 2',
+            location: 'Durban, KZN',
+            area: '2200',
+            complexity: 'Industrial Facility / Plant',
+            deliverables: ['raw', 'cad', 'bim'],
+            _origin: { ip: '9.9.9.9', city: 'SpoofPut' },
+          }),
+        },
+        cfPut
+      ),
+      env,
+      putCtx
+    );
+    assert.equal(putRes.status, 200);
+    const putJson = await putRes.json();
+    assert.doesNotMatch(JSON.stringify(putJson), /197\.81\.20\.88|Internet Solutions|AS3741|Centurion|_origin/);
+    await putCtx.flush();
+
+    const updatedStored = JSON.parse(db.leads.get(instantJson.leadId).payload_json);
+    assert.deepEqual(updatedStored._origin, {
+      ip: '197.81.20.88',
+      city: 'Centurion',
+      region: 'Gauteng',
+      country: 'ZA',
+      asn: 'AS3741',
+      isp: 'Internet Solutions',
+      timezone: 'Africa/Johannesburg',
+    });
+
+    assert.equal(sentEmails.length, 2);
+    const [putClientEmail, putAdminEmail] = sentEmails;
+    assert.match(putAdminEmail.html, /SUBMISSION NETWORK &middot; ADMIN ONLY/);
+    assert.match(putAdminEmail.html, /Centurion, Gauteng, ZA/);
+    assert.match(putAdminEmail.html, /Internet Solutions \(AS3741\)/);
+    assert.match(putAdminEmail.html, /197\.81\.20\.88/);
+    assert.match(putAdminEmail.text, /SUBMISSION NETWORK \(Admin Only\)/);
+    assert.doesNotMatch(putClientEmail.html, /197\.81\.20\.88|Internet Solutions|AS3741|Centurion|_origin|SUBMISSION NETWORK/i);
+    assert.doesNotMatch(putClientEmail.text, /197\.81\.20\.88|Internet Solutions|AS3741|Centurion|_origin|SUBMISSION NETWORK/i);
+
+    // 4. Manual Review POST (personal email)
+    sentEmails.length = 0;
+    const manualCtx = createCtx();
+    const manualRes = await handleQuote(
+      createCfRequest(
+        'https://www.3dscanmetrics.co.za/api/quote',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'CF-Connecting-IP': '105.245.10.23',
+          },
+          body: JSON.stringify({
+            email: 'sipho.dlamini@gmail.com',
+            phone: '+27 82 555 0188',
+            contact: 'Sipho Dlamini',
+            company: 'SD Construction',
+            project: 'Umhlanga Mall Wing',
+            location: 'Umhlanga, KZN',
+            area: '900',
+            deliverables: ['raw'],
+            formElapsedMs: 25000,
+          }),
+        },
+        cfInstant
+      ),
+      env,
+      manualCtx
+    );
+    assert.equal(manualRes.status, 200);
+    const manualJson = await manualRes.json();
+    assert.equal(manualJson.mode, 'manual_review');
+    assert.doesNotMatch(JSON.stringify(manualJson), /105\.245\.10\.23|Vodacom|AS36994|Pretoria|_origin/);
+    await manualCtx.flush();
+
+    const manualStored = JSON.parse(db.leads.get(manualJson.leadId).payload_json);
+    assert.equal(manualStored._origin.ip, '105.245.10.23');
+    assert.equal(manualStored._origin.city, 'Pretoria');
+
+    assert.equal(sentEmails.length, 2);
+    const [manualClientEmail, manualAdminEmail] = sentEmails;
+    assert.match(manualAdminEmail.html, /Pretoria, Gauteng, ZA/);
+    assert.match(manualAdminEmail.html, /Vodacom \(AS36994\)/);
+    assert.match(manualAdminEmail.html, /105\.245\.10\.23/);
+    assert.match(manualAdminEmail.text, /SUBMISSION NETWORK \(Admin Only\)/);
+    assert.doesNotMatch(manualClientEmail.html, /105\.245\.10\.23|Vodacom|AS36994|Pretoria|_origin|SUBMISSION NETWORK/i);
+    assert.doesNotMatch(manualClientEmail.text, /105\.245\.10\.23|Vodacom|AS36994|Pretoria|_origin|SUBMISSION NETWORK/i);
+
+    // 5. Flagged POST (admin-only email, no client email)
+    sentEmails.length = 0;
+    const flaggedCtx = createCtx();
+    const flaggedRes = await handleQuote(
+      createCfRequest(
+        'https://www.3dscanmetrics.co.za/api/quote',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'CF-Connecting-IP': '105.245.10.24',
+          },
+          body: JSON.stringify({
+            email: 'modeller_spawns_09@icloud.com',
+            phone: '0821234567',
+            contact: 'Jane Doe',
+            company: 'Ta dah',
+            project: 'Estimate calculation',
+            location: 'Johannesburg',
+            area: '1500',
+            deliverables: ['raw', 'bim'],
+            formElapsedMs: 25000,
+          }),
+        },
+        cfInstant
+      ),
+      env,
+      flaggedCtx
+    );
+    assert.equal(flaggedRes.status, 200);
+    const flaggedJson = await flaggedRes.json();
+    assert.equal(flaggedJson.mode, 'manual_review');
+    assert.doesNotMatch(JSON.stringify(flaggedJson), /105\.245\.10\.24|Vodacom|AS36994|Pretoria|_origin/);
+    await flaggedCtx.flush();
+
+    const flaggedStored = JSON.parse(db.leads.get(flaggedJson.leadId).payload_json);
+    assert.equal(flaggedStored._origin.ip, '105.245.10.24');
+    assert.equal(flaggedStored._origin.isp, 'Vodacom');
+
+    assert.equal(sentEmails.length, 1);
+    const [flaggedAdminEmail] = sentEmails;
+    assert.equal(flaggedAdminEmail.to, 'isaiah@3dscanmetrics.co.za');
+    assert.match(flaggedAdminEmail.html, /SUBMISSION NETWORK &middot; ADMIN ONLY/);
+    assert.match(flaggedAdminEmail.html, /Pretoria, Gauteng, ZA/);
+    assert.match(flaggedAdminEmail.html, /Vodacom \(AS36994\)/);
+    assert.match(flaggedAdminEmail.html, /105\.245\.10\.24/);
+    assert.match(flaggedAdminEmail.text, /SUBMISSION NETWORK \(Admin Only\)/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

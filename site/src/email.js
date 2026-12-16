@@ -75,6 +75,7 @@ const KNOWN_PAYLOAD_KEYS = new Set([
   'publicMid',
   'publicHigh',
   '_verification',
+  '_origin',
   'hp_website',
   'formElapsedMs',
 ]);
@@ -461,9 +462,13 @@ export function leadNotifyHtml({
   previousEstimate,
   changes,
   verification,
+  origin,
 } = {}) {
   const revision = Boolean(isRevision);
   const normVerification = normalizeVerification(verification);
+  const normOrigin = normalizeOrigin(
+    origin !== undefined ? origin : isPlainObject(payload) ? payload._origin : null
+  );
   const withholdEstimateInReply =
     normVerification?.tier === 'manual_review' || normVerification?.tier === 'flagged';
   const model = buildLeadModel({
@@ -520,6 +525,7 @@ export function leadNotifyHtml({
   const actionButtons = renderActionBar(model);
   const changesCard = revision ? renderChangesCard(normalizedChanges) : '';
   const sectionTables = model.sections.map((section) => renderSectionTable(section)).join('');
+  const originCard = renderOriginCardHtml(normOrigin);
 
   const preheaderParts = [
     model.projectName || (revision ? 'Updated estimate lead' : 'New estimate lead'),
@@ -569,6 +575,7 @@ export function leadNotifyHtml({
         revision ? 'Updated questionnaire' : 'Submitted questionnaire'
       }</p>
       ${sectionTables}
+      ${originCard}
       <p style="margin:20px 0 0;color:${BRAND.muted};font-family:${FONT_STACK};font-size:13px;line-height:1.6;">Open MetricsCRM (Worker <strong style="color:${BRAND.navy};">crm-admin</strong>) to edit the questionnaire and issue a formal quote.</p>
     `,
   });
@@ -586,10 +593,14 @@ export function leadNotifyText({
   previousEstimate,
   changes,
   verification,
+  origin,
 } = {}) {
   const model = buildLeadModel({ leadId, email, phone, project, company, estimate, payload });
   const revision = Boolean(isRevision);
   const normVerification = normalizeVerification(verification);
+  const normOrigin = normalizeOrigin(
+    origin !== undefined ? origin : isPlainObject(payload) ? payload._origin : null
+  );
   const previousEstStr = cleanStr(previousEstimate);
   const showPreviousEstimate = Boolean(revision && previousEstStr && previousEstStr !== model.estimateStr);
   const normalizedChanges = normalizeLeadChanges(changes, {
@@ -668,6 +679,13 @@ export function leadNotifyText({
     for (const row of section.rows) {
       lines.push(`- ${row.label}: ${row.text}`);
     }
+  }
+
+  if (normOrigin) {
+    lines.push('', 'SUBMISSION NETWORK (Admin Only)', '-------------------------------');
+    if (normOrigin.location) lines.push(`Location:      ${normOrigin.location}`);
+    if (normOrigin.network) lines.push(`Network / ISP: ${normOrigin.network}`);
+    if (normOrigin.ip) lines.push(`IP Address:    ${normOrigin.ip}`);
   }
 
   lines.push(
@@ -778,11 +796,13 @@ function buildClientEstimateModel({
   previousEstimate,
 }) {
   const hasPayload = Boolean(isPlainObject(payload) && Object.keys(payload).length > 0);
+  const sanitizedPayload = hasPayload ? { ...payload } : {};
+  delete sanitizedPayload._origin;
   const mergedPayload = hasPayload
     ? {
         area,
         complexity,
-        ...payload,
+        ...sanitizedPayload,
       }
     : {
         area,
@@ -844,6 +864,7 @@ function buildClientManualReviewModel({
   delete sanitizedPayload.publicLow;
   delete sanitizedPayload.publicMid;
   delete sanitizedPayload.publicHigh;
+  delete sanitizedPayload._origin;
 
   const mergedPayload = hasPayload
     ? {
@@ -968,6 +989,74 @@ function renderVerificationBannerHtml(verification) {
   }
 
   return '';
+}
+
+function normalizeOrigin(origin) {
+  if (!isPlainObject(origin)) return null;
+  const city = cleanOriginStr(origin.city);
+  const region = cleanOriginStr(origin.region);
+  const country = cleanOriginStr(origin.country);
+  const location = [city, region, country].filter(Boolean).join(', ');
+
+  const isp = cleanOriginStr(origin.isp || origin.asOrganization);
+  const rawAsn = cleanOriginStr(origin.asn).replace(/^AS/i, '').trim();
+  const asn = rawAsn ? `AS${rawAsn}` : '';
+  const network = isp && asn ? `${isp} (${asn})` : isp || asn;
+
+  const ip = cleanOriginStr(origin.ip);
+  const timezone = cleanOriginStr(origin.timezone);
+
+  if (!location && !network && !ip) return null;
+  return { location, network, ip, timezone };
+}
+
+function cleanOriginStr(value) {
+  if (value === null || value === undefined) return '';
+  return String(value)
+    .replace(/[\x00-\x1f\x7f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function renderOriginCardHtml(origin) {
+  if (!origin) return '';
+
+  const rows = [];
+  if (origin.location) {
+    rows.push({ label: 'Location', html: escapeHtml(origin.location) });
+  }
+  if (origin.network) {
+    rows.push({ label: 'Network / ISP', html: escapeHtml(origin.network) });
+  }
+  if (origin.ip) {
+    rows.push({
+      label: 'IP Address',
+      html: `<span style="font-family:Consolas, Monaco, monospace;font-size:12px;color:${BRAND.navy};">${escapeHtml(origin.ip)}</span>`,
+    });
+  }
+  if (rows.length === 0) return '';
+
+  const rowsHtml = rows
+    .map((row, idx) => {
+      const isLast = idx === rows.length - 1;
+      const borderStyle = isLast ? '' : `border-bottom:1px solid ${BRAND.border};`;
+      return `
+        <tr>
+          <td width="38%" valign="top" style="width:38%;padding:9px 14px 9px 16px;${borderStyle}color:${BRAND.muted};font-family:${FONT_STACK};font-size:12px;font-weight:600;line-height:1.5;">${escapeHtml(row.label)}</td>
+          <td width="62%" valign="top" style="width:62%;padding:9px 16px 9px 0;${borderStyle}color:${BRAND.navy};font-family:${FONT_STACK};font-size:13px;line-height:1.5;word-break:break-word;">${row.html}</td>
+        </tr>`;
+    })
+    .join('');
+
+  return `
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" bgcolor="${BRAND.background}" style="margin:18px 0 0;border-collapse:separate;background:${BRAND.background};border:1px solid ${BRAND.border};border-radius:8px;">
+        <tr>
+          <td colspan="2" style="padding:10px 16px;border-bottom:1px solid ${BRAND.border};">
+            <p style="margin:0;color:${BRAND.orangeText};font-family:${FONT_STACK};font-size:11px;font-weight:700;letter-spacing:0.9px;line-height:1.4;text-transform:uppercase;">SUBMISSION NETWORK &middot; ADMIN ONLY</p>
+          </td>
+        </tr>
+        ${rowsHtml}
+      </table>`;
 }
 
 function buildLeadModel({

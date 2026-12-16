@@ -823,3 +823,155 @@ test('leadNotifyHtml and leadNotifyText render manual_review and flagged verific
   const decodedInstantMailto = decodeURIComponent(instantMailto[1].replaceAll('&amp;', '&'));
   assert.match(decodedInstantMailto, /indicative range: R 28 000,00 – R 38 000,00/);
 });
+
+test('leadNotifyHtml and leadNotifyText render Submission Network (Admin Only) card, fall back to payload._origin, and escape XSS', () => {
+  const origin = {
+    ip: '105.245.10.22',
+    city: 'Pretoria',
+    region: 'Gauteng',
+    country: 'ZA',
+    asn: 'AS36994',
+    isp: 'Vodacom',
+    timezone: 'Africa/Johannesburg',
+  };
+
+  const baseLead = {
+    leadId: 'lead-origin-1',
+    email: 'ops@factory.co.za',
+    phone: '+27 82 555 0199',
+    project: 'Pretoria Plant Scan',
+    company: 'Factory SA',
+    estimate: 'R 45 000 – R 60 000',
+    payload: {
+      contact_name: 'Kagiso',
+      area: '1500',
+      deliverables: ['raw', 'cad'],
+      _origin: origin,
+    },
+  };
+
+  // Explicit origin argument
+  const html = leadNotifyHtml({ ...baseLead, origin });
+  const text = leadNotifyText({ ...baseLead, origin });
+
+  assert.match(html, /SUBMISSION NETWORK &middot; ADMIN ONLY/);
+  assert.match(html, /#c2410c/i);
+  assert.match(html, /#f8fafc/i);
+  assert.match(html, /1px solid #e2e8f0/i);
+  assert.match(html, /Pretoria, Gauteng, ZA/);
+  assert.match(html, /Vodacom \(AS36994\)/);
+  assert.match(html, /Consolas, Monaco, monospace/);
+  assert.match(html, /105\.245\.10\.22/);
+  // Must NOT leak into Section 5 Additional Details
+  assert.doesNotMatch(html, /Additional Details|_origin/);
+  // Card must appear after questionnaire and before MetricsCRM footer note
+  assert.ok(
+    html.indexOf('Target Schedule') < html.indexOf('SUBMISSION NETWORK &middot; ADMIN ONLY'),
+    'Expected Submission Network card after questionnaire'
+  );
+  assert.ok(
+    html.indexOf('SUBMISSION NETWORK &middot; ADMIN ONLY') < html.indexOf('Open MetricsCRM'),
+    'Expected Submission Network card before MetricsCRM footer note'
+  );
+
+  assert.match(text, /SUBMISSION NETWORK \(Admin Only\)/);
+  assert.match(text, /Location:\s+Pretoria, Gauteng, ZA/);
+  assert.match(text, /Network \/ ISP:\s+Vodacom \(AS36994\)/);
+  assert.match(text, /IP Address:\s+105\.245\.10\.22/);
+  assert.doesNotMatch(text, /ADDITIONAL DETAILS|_origin/);
+
+  // Fallback to payload._origin when origin arg is omitted
+  const fallbackHtml = leadNotifyHtml(baseLead);
+  const fallbackText = leadNotifyText(baseLead);
+  assert.match(fallbackHtml, /Pretoria, Gauteng, ZA/);
+  assert.match(fallbackHtml, /Vodacom \(AS36994\)/);
+  assert.match(fallbackHtml, /105\.245\.10\.22/);
+  assert.match(fallbackText, /SUBMISSION NETWORK \(Admin Only\)/);
+  assert.match(fallbackText, /105\.245\.10\.22/);
+
+  // Partial fields omit empty rows cleanly
+  const ipOnlyHtml = leadNotifyHtml({
+    ...baseLead,
+    payload: { contact_name: 'Kagiso', area: '1500' },
+    origin: { ip: '198.51.100.7', city: '', region: '', country: '', asn: '', isp: '' },
+  });
+  assert.match(ipOnlyHtml, /SUBMISSION NETWORK &middot; ADMIN ONLY/);
+  assert.match(ipOnlyHtml, /198\.51\.100\.7/);
+  assert.doesNotMatch(ipOnlyHtml, />Location</);
+  assert.doesNotMatch(ipOnlyHtml, />Network \/ ISP</);
+
+  // Empty origin renders no card at all
+  const emptyOriginHtml = leadNotifyHtml({
+    ...baseLead,
+    payload: { contact_name: 'Kagiso', area: '1500' },
+    origin: { ip: '', city: '', region: '', country: '', asn: '', isp: '', timezone: 'Africa/Johannesburg' },
+  });
+  assert.doesNotMatch(emptyOriginHtml, /SUBMISSION NETWORK/);
+
+  // XSS escaping in city, isp, ip
+  const xssOrigin = {
+    ip: '<script>alert("ip")</script>',
+    city: '<script>alert("city")</script>',
+    region: '<b>Gauteng</b>',
+    country: 'ZA',
+    asn: 'AS36994',
+    isp: '<img src=x onerror=alert("isp")>',
+  };
+  const xssHtml = leadNotifyHtml({
+    ...baseLead,
+    payload: { contact_name: 'Kagiso', area: '1500' },
+    origin: xssOrigin,
+  });
+  assert.doesNotMatch(xssHtml, /<script>alert\("city"\)<\/script>/);
+  assert.doesNotMatch(xssHtml, /<script>alert\("ip"\)<\/script>/);
+  assert.doesNotMatch(xssHtml, /<img src=x onerror=alert\("isp"\)>/);
+  assert.match(xssHtml, /&lt;script&gt;alert\(&quot;city&quot;\)&lt;\/script&gt;/);
+  assert.match(xssHtml, /&lt;img src=x onerror=alert\(&quot;isp&quot;\)&gt;/);
+  assert.match(xssHtml, /&lt;script&gt;alert\(&quot;ip&quot;\)&lt;\/script&gt;/);
+});
+
+test('client estimate and manual review emails NEVER leak _origin, IP, ISP, or Submission Network', () => {
+  const origin = {
+    ip: '105.245.10.22',
+    city: 'Pretoria',
+    region: 'Gauteng',
+    country: 'ZA',
+    asn: 'AS36994',
+    isp: 'Vodacom',
+    timezone: 'Africa/Johannesburg',
+  };
+
+  const sharedArgs = {
+    project: 'Cape Town Depot Scan',
+    area: 1200,
+    complexity: 'Commercial/Retail/Residential',
+    estimate: 'R 32 000 – R 44 000',
+    company: 'Depot Logistics',
+    email: 'ops@depot.co.za',
+    phone: '+27 82 555 0112',
+    editUrl: 'https://www.3dscanmetrics.co.za/contact?edit=lead-99&token=1999999999.abc',
+    origin,
+    payload: {
+      project: 'Cape Town Depot Scan',
+      location: 'Bellville, Cape Town',
+      area: '1200',
+      complexity: 'Commercial/Retail/Residential',
+      deliverables: ['raw', 'cad'],
+      _origin: origin,
+    },
+  };
+
+  const outputs = [
+    clientEstimateHtml(sharedArgs),
+    clientEstimateText(sharedArgs),
+    clientManualReviewHtml(sharedArgs),
+    clientManualReviewText(sharedArgs),
+  ];
+
+  for (const out of outputs) {
+    assert.doesNotMatch(out, /105\.245\.10\.22/);
+    assert.doesNotMatch(out, /Vodacom|AS36994/);
+    assert.doesNotMatch(out, /_origin|SUBMISSION NETWORK|ADMIN ONLY/i);
+    assert.doesNotMatch(out, /Pretoria, Gauteng, ZA/);
+  }
+});

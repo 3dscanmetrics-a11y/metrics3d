@@ -196,7 +196,14 @@ async function handlePostQuote(request, env, ctx) {
       areaBucket: body.areaBucket || (body.areaUnknown ? area : undefined),
     });
     const leadId = crypto.randomUUID();
-    const { hp_website: _hp, formElapsedMs: _elapsed, ...cleanBody } = body;
+    const requestOrigin = extractRequestOrigin(request);
+    const {
+      hp_website: _hp,
+      formElapsedMs: _elapsed,
+      _origin: _incomingOrigin,
+      _verification: _incomingVerification,
+      ...cleanBody
+    } = body;
     const payload = {
       ...cleanBody,
       publicEstimate: estimate.formatted,
@@ -204,6 +211,7 @@ async function handlePostQuote(request, env, ctx) {
       publicMid: estimate.mid,
       publicHigh: estimate.high,
       _verification: verification,
+      ...(requestOrigin ? { _origin: requestOrigin } : {}),
     };
     const leadStatus = verification.tier === 'flagged' ? 'closed' : 'new';
 
@@ -299,6 +307,7 @@ async function handlePostQuote(request, env, ctx) {
             estimate: estimate.formatted,
             payload,
             verification,
+            origin: requestOrigin,
           };
           let adminSubject = `New lead: ${subjectProject} (${subjectEstimate})`;
           if (verification.tier === 'flagged') {
@@ -457,6 +466,7 @@ async function handlePutQuote(request, env, ctx) {
       areaBucket: body.areaBucket || (body.areaUnknown ? area : undefined),
     });
 
+    const requestOrigin = extractRequestOrigin(request);
     const sanitizedEditable = sanitizeEditablePayload(body);
     const newPayload = {
       ...sanitizedEditable,
@@ -469,6 +479,7 @@ async function handlePutQuote(request, env, ctx) {
       publicLow: estimate.low,
       publicMid: estimate.mid,
       publicHigh: estimate.high,
+      ...(requestOrigin ? { _origin: requestOrigin } : {}),
     };
 
     const existingPayload = safeParseJsonObject(existing.payload_json);
@@ -591,6 +602,7 @@ async function handlePutQuote(request, env, ctx) {
             isRevision: true,
             previousEstimate: existing.estimate_formatted,
             changes,
+            origin: requestOrigin,
           };
           const adminSubject = estimateChanged
             ? `Lead updated by client: ${subjectProject} (${subjectPrevEstimate} -> ${subjectEstimate})`
@@ -630,6 +642,41 @@ async function handlePutQuote(request, env, ctx) {
     console.error('[quote] PUT error', error);
     return json({ success: false, error: 'Internal Server Error' }, 500);
   }
+}
+
+export function extractRequestOrigin(request) {
+  const headers = request?.headers;
+  const rawIp =
+    (typeof headers?.get === 'function'
+      ? headers.get('CF-Connecting-IP') || headers.get('x-forwarded-for')?.split(',')[0]?.trim()
+      : '') || '';
+  const cf = request?.cf && typeof request.cf === 'object' ? request.cf : {};
+
+  const ip = cleanOriginField(rawIp, 120);
+  const city = cleanOriginField(cf.city, 120);
+  const region = cleanOriginField(cf.region, 120);
+  const country = cleanOriginField(cf.country, 120);
+  const rawAsn = cf.asn != null ? cleanOriginField(cf.asn, 32).replace(/^AS/i, '').trim() : '';
+  const asn = rawAsn ? `AS${rawAsn}` : '';
+  const isp = cleanOriginField(cf.asOrganization, 120);
+  const timezone = cleanOriginField(cf.timezone, 120);
+
+  if (!ip && !city && !region && !country && !isp) {
+    return null;
+  }
+
+  return { ip, city, region, country, asn, isp, timezone };
+}
+
+function cleanOriginField(value, maxLen = 120) {
+  if (value === null || value === undefined) return '';
+  const stripped = String(value)
+    .replace(/[\x00-\x1f\x7f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!stripped) return '';
+  const chars = Array.from(stripped);
+  return chars.length <= maxLen ? stripped : chars.slice(0, maxLen).join('').trimEnd();
 }
 
 export function sanitizeEditablePayload(raw) {
