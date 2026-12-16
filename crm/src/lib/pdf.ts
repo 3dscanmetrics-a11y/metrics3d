@@ -1,10 +1,13 @@
 // @ts-ignore
 import PDFDocument from 'pdfkit/js/pdfkit.standalone.js';
 import { PDF_LOGO as base64Logo } from './pdf-logo';
-import { calculateEstimateRange, DEFAULT_PRICING } from './pricing';
+import { calculateEstimateRange, DEFAULT_PRICING, isHighPrecisionAccuracy } from './pricing';
+import { resolveLeadPricingInputs } from './financials';
 
 const formatZAR = (val: number) =>
   new Intl.NumberFormat('en-ZA', { style: 'currency', currency: 'ZAR' }).format(val || 0);
+
+const pluralDays = (n: number) => (n === 1 ? '1 Day' : `${n} Days`);
 
 export function generateQuotePDF(lead: any): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -85,108 +88,135 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
       // Separator Line
       doc.moveTo(40, 125).lineTo(555, 125).strokeColor('#e2e8f0').lineWidth(1).stroke();
 
-      // Project Specifications Header
-      let y = 135;
-      doc.fontSize(9.5).font('Helvetica-BoldOblique').fillColor('#0f172a');
-      doc.text('Project: ', 40, y, { continued: true }).font('Helvetica-Oblique').text(lead.project || '3D Laser Scanning & As-Built Verification');
-      
-      let delivList: string[] = [];
-      if (Array.isArray(lead.deliverables)) {
-        delivList = lead.deliverables;
-      } else if (typeof lead.deliverables === 'string') {
-        try {
-          const parsed = JSON.parse(lead.deliverables);
-          if (Array.isArray(parsed)) {
-            delivList = parsed;
-          } else if (typeof parsed === 'object' && parsed !== null && Array.isArray((parsed as any).deliverables)) {
-            delivList = (parsed as any).deliverables;
-          }
-        } catch(e) {}
-      }
+      // Resolve pricing & payload inputs using shared single-source-of-truth helper
+      const resolved = resolveLeadPricingInputs(lead);
+      const {
+        delivList,
+        customItems,
+        isCustomBoq,
+        complexity,
+        access,
+        accuracy,
+        bimLevel,
+        systems,
+        area,
+        areaUnknown,
+        areaBucket,
+        travelAccommodationCost,
+        distanceKm,
+        finalPrice,
+      } = resolved;
 
-      const payloadObj = typeof lead.payload === 'string' ? JSON.parse(lead.payload || '{}') : (lead.payload || {});
-      if (delivList.length === 0 && Array.isArray(payloadObj.deliverables)) {
-        delivList = payloadObj.deliverables;
-      }
-      if (!Array.isArray(delivList)) {
-        delivList = [];
-      }
+      // Calculate exact itemized breakdown & timeline from pricing calculator engine
+      const estRange = calculateEstimateRange(DEFAULT_PRICING, {
+        area,
+        complexity,
+        deliverables: delivList,
+        access,
+        accuracy,
+        bimLevel,
+        systems,
+        areaUnknown,
+        areaBucket,
+        travelAccommodationCost,
+        distanceKm,
+        finalPrice,
+      });
 
       const formattedDelivs = delivList.map((d: string) => {
         if (d === 'raw') return 'Raw Point Cloud (.E57)';
         if (d === 'viewer') return 'Web Viewer (TruView)';
         if (d === 'cad') return '2D CAD Floor Plans (.DWG)';
         if (d === 'topo') return 'Topographical Survey / Mesh';
-        if (d === 'bim') return `3D Revit Model (LOD ${lead.bimLevel || payloadObj.bimLevel || '300'})`;
+        if (d === 'bim') return `3D Revit Model (LOD ${bimLevel})`;
         return d;
       }).join(', ');
 
-      y += 14;
-      doc.font('Helvetica-BoldOblique').text('Deliverables: ', 40, y, { continued: true }).font('Helvetica-Oblique').text(formattedDelivs || '3D Laser Scanning Data');
+      const captureMethodLabel = isHighPrecisionAccuracy(String(accuracy))
+        ? 'High Precision — Terrestrial TLS Only (±2mm)'
+        : 'Standard — Hybrid TLS Control + SLAM Infill (±5–10mm)';
 
-      const totalTimeframe = Math.max(1, (lead.fieldDays || 1) + (lead.processDays || 1));
-      y += 14;
-      doc.font('Helvetica-BoldOblique').text('Timeframe: ', 40, y, { continued: true }).font('Helvetica-Oblique').text(`${totalTimeframe} Days (${lead.fieldDays || 1} Days On-site, ${lead.processDays || 1} Days Processing)`);
+      const fieldDays = isCustomBoq
+        ? Math.max(1, Number(lead.fieldDays) || estRange.fieldDays || 1)
+        : Math.max(1, estRange.fieldDays || 1);
+      const processDays = isCustomBoq
+        ? Math.max(1, Number(lead.processDays) || estRange.processDays || 1)
+        : Math.max(1, estRange.processDays || 1);
+      const totalDays = Math.max(1, fieldDays + processDays);
+
+      // Project Specifications Header (dynamic height advancement — zero overlap)
+      let y = 135;
+      const writeMetaRow = (label: string, value: string) => {
+        const fullText = `${label} ${value}`;
+        doc.fontSize(9.5).font('Helvetica-BoldOblique').fillColor('#0f172a');
+        const measuredH = doc.heightOfString(fullText, { width: 515 });
+        doc
+          .text(`${label} `, 40, y, { width: 515, continued: true })
+          .font('Helvetica-Oblique')
+          .text(value);
+        const renderedH = Math.max(measuredH, doc.y - y);
+        y += renderedH + 4;
+      };
+
+      writeMetaRow('Project:', String(lead.project || '3D Laser Scanning & As-Built Verification'));
+      writeMetaRow('Capture Method:', captureMethodLabel);
+      writeMetaRow('Deliverables:', formattedDelivs || '3D Laser Scanning Data');
+      writeMetaRow(
+        'Timeframe:',
+        `${pluralDays(totalDays)} (${pluralDays(fieldDays)} On-site, ${pluralDays(processDays)} Processing)`
+      );
 
       // ==========================================
       // ITEMIZED SCOPE / BILL OF QUANTITIES TABLE
       // ==========================================
-      y += 22;
-
-      const customItems = Array.isArray(lead.customItems)
-        ? lead.customItems
-        : Array.isArray(payloadObj.customItems)
-          ? payloadObj.customItems
-          : [];
-
-      const isCustomBoq = payloadObj.mode === 'custom' && customItems.length > 0;
+      y += 10;
 
       let quoteTotal = Number(lead.quoteTotal) || 0;
 
       if (isCustomBoq) {
         quoteTotal = customItems.reduce((sum: number, it: any) => sum + (Number(it.total || it.totalZar || (it.quantity * it.unitPrice)) || 0), 0);
 
-        // Custom BoQ Table Header
-        doc.rect(40, y, 515, 20).fill('#0f172a');
-        doc.fillColor('#ffffff').fontSize(8.5).font('Helvetica-Bold');
-        doc.text('Bill of Quantities / Scope Description', 48, y + 5, { width: 290 });
-        doc.text('Qty', 345, y + 5, { width: 35, align: 'center' });
-        doc.text('Unit Price (ZAR)', 385, y + 5, { width: 75, align: 'right' });
-        doc.text('Amount (ZAR)', 465, y + 5, { width: 80, align: 'right' });
+        const drawCustomBoqHeader = () => {
+          doc.rect(40, y, 515, 20).fill('#0f172a');
+          doc.fillColor('#ffffff').fontSize(8.5).font('Helvetica-Bold');
+          doc.text('Bill of Quantities / Scope Description', 48, y + 5, { width: 290 });
+          doc.text('Qty', 345, y + 5, { width: 35, align: 'center' });
+          doc.text('Unit Price (ZAR)', 385, y + 5, { width: 75, align: 'right' });
+          doc.text('Amount (ZAR)', 465, y + 5, { width: 80, align: 'right' });
+          y += 20;
+        };
 
-        y += 20;
+        drawCustomBoqHeader();
 
         customItems.forEach((item: any, idx: number) => {
+          const label = String(item.description || 'Custom Scope Item');
+          doc.fontSize(8).font('Helvetica');
+          const rowHeight = Math.max(18, doc.heightOfString(label, { width: 290 }) + 6);
+
+          if (y + rowHeight > 740) {
+            doc.addPage();
+            drawHeaderBar();
+            y = 80;
+            drawCustomBoqHeader();
+          }
+
           const isBg = idx % 2 === 1;
-          if (isBg) doc.rect(40, y, 515, 16).fill('#f8fafc');
+          if (isBg) doc.rect(40, y, 515, rowHeight).fill('#f8fafc');
 
           const qty = Number(item.quantity || 1);
           const unitPrice = Number(item.unitPrice || item.unitPriceZar || 0);
           const itemTotal = Number(item.total || item.totalZar || (qty * unitPrice));
 
           doc.fillColor('#334155').fontSize(8).font('Helvetica');
-          doc.text(String(item.description || 'Custom Scope Item'), 48, y + 3, { width: 290 });
+          doc.text(label, 48, y + 3, { width: 290 });
           doc.text(String(qty), 345, y + 3, { width: 35, align: 'center' });
           doc.text(formatZAR(unitPrice), 385, y + 3, { width: 75, align: 'right' });
           doc.fillColor('#0f172a').font('Helvetica-Bold').text(formatZAR(itemTotal), 465, y + 3, { width: 80, align: 'right' });
 
-          y += 16;
+          y += rowHeight;
         });
 
       } else {
-        // Calculate exact itemized breakdown lines from pricing calculator engine
-        const estRange = calculateEstimateRange(DEFAULT_PRICING, {
-          area: lead.area,
-          complexity: lead.complexity,
-          deliverables: delivList,
-          access: lead.access,
-          accuracy: lead.accuracy,
-          bimLevel: lead.bimLevel,
-          systems: lead.systems || payloadObj.systems,
-          distanceKm: lead.distanceKm,
-          finalPrice: lead.quoteTotal,
-        });
-
         const rawLines = estRange.breakdown.lines;
         quoteTotal = Number(lead.quoteTotal) || estRange.mid;
         const sumRaw = rawLines.reduce((acc, l) => acc + (l.amount || 0), 0);
@@ -214,19 +244,31 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
           });
         }
 
-        // Table Header Row
-        doc.rect(40, y, 515, 20).fill('#0f172a');
-        doc.fillColor('#ffffff').fontSize(8.5).font('Helvetica-Bold');
-        doc.text('Itemised Technical Scope Description', 48, y + 5, { width: 330 });
-        doc.text('Category / Status', 380, y + 5, { width: 80, align: 'center' });
-        doc.text('Cost (ZAR)', 465, y + 5, { width: 80, align: 'right' });
+        const drawCalcTableHeader = () => {
+          doc.rect(40, y, 515, 20).fill('#0f172a');
+          doc.fillColor('#ffffff').fontSize(8.5).font('Helvetica-Bold');
+          doc.text('Itemised Technical Scope Description', 48, y + 5, { width: 330 });
+          doc.text('Category / Status', 380, y + 5, { width: 80, align: 'center' });
+          doc.text('Cost (ZAR)', 465, y + 5, { width: 80, align: 'right' });
+          y += 20;
+        };
 
-        y += 20;
+        drawCalcTableHeader();
 
         // Render Itemized Rows from Calculator Breakdown
         lines.forEach((line, idx) => {
+          doc.fontSize(8).font('Helvetica');
+          const rowHeight = Math.max(18, doc.heightOfString(line.label, { width: 330 }) + 6);
+
+          if (y + rowHeight > 740) {
+            doc.addPage();
+            drawHeaderBar();
+            y = 80;
+            drawCalcTableHeader();
+          }
+
           const isBg = idx % 2 === 1;
-          if (isBg) doc.rect(40, y, 515, 15).fill('#f8fafc');
+          if (isBg) doc.rect(40, y, 515, rowHeight).fill('#f8fafc');
 
           doc.fillColor('#334155').fontSize(8).font('Helvetica');
           doc.text(line.label, 48, y + 3, { width: 330 });
@@ -234,7 +276,7 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
           let statusText = 'Itemized';
           const lowerLabel = line.label.toLowerCase();
           if (line.amount === 0) {
-            statusText = lowerLabel.includes('free') ? 'Free (≤30km)' : 'Included';
+            statusText = lowerLabel.includes('free') ? 'Free (<=30km)' : 'Included';
           } else if (lowerLabel.includes('site') || lowerLabel.includes('field capture')) {
             statusText = 'Fieldwork';
           } else if (lowerLabel.includes('deliverable')) {
@@ -246,16 +288,30 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
           const costStr = line.amount === 0 ? 'R0.00' : formatZAR(line.amount);
           doc.fillColor('#0f172a').fontSize(8).font(line.amount > 0 ? 'Helvetica-Bold' : 'Helvetica').text(costStr, 465, y + 3, { width: 80, align: 'right' });
 
-          y += 15;
+          y += rowHeight;
         });
       }
 
+      // Compute dynamic height for orange Grand Total banner so long project titles never clip
+      const totalBarTitle = `${lead.project || '3D Laser Scanning Project'} - Total Quote`;
+      doc.fontSize(9.5).font('Helvetica-Bold');
+      const totalTitleHeight = doc.heightOfString(totalBarTitle, { width: 315 });
+      const totalBarHeight = Math.max(24, totalTitleHeight + 12);
+
+      // Page-break guard before Grand Total bar + Banking Details box
+      if (y + totalBarHeight + 115 > 785) {
+        doc.addPage();
+        drawHeaderBar();
+        y = 80;
+      }
+
       // GRAND TOTAL ROW
-      doc.rect(40, y, 515, 22).fill('#ea580c');
-      doc.fillColor('#ffffff').fontSize(10).font('Helvetica-Bold');
-      doc.text(`${lead.project || '3D Laser Scanning Project'} - Total Quote`, 48, y + 6);
-      doc.text(`Grand Total: ${formatZAR(quoteTotal)}`, 365, y + 6, { width: 180, align: 'right' });
-      y += 32;
+      doc.rect(40, y, 515, totalBarHeight).fill('#ea580c');
+      doc.fillColor('#ffffff').fontSize(9.5).font('Helvetica-Bold');
+      doc.text(totalBarTitle, 48, y + 6, { width: 315 });
+      const amountTopOffset = Math.max(6, (totalBarHeight - 12) / 2);
+      doc.fontSize(10).text(`Grand Total: ${formatZAR(quoteTotal)}`, 365, y + amountTopOffset, { width: 180, align: 'right' });
+      y += totalBarHeight + 10;
 
       // ==========================================
       // BANKING & PAYMENT DETAILS BOX
@@ -309,7 +365,7 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
       ty += 4;
       // 2. QUOTATION VALIDITY
       writeSectionHeader('2. QUOTATION VALIDITY');
-      writeClause('2.1.', 'Quotations are valid for acceptance for a period of 90 days from the date of issue.');
+      writeClause('2.1.', 'Quotations are valid for acceptance for a period of 30 days from the date of issue.');
       writeClause('2.2.', 'Pricing is based on the specific Quantity (Time/Sqm) and physical scope detailed in this quotation. Any expansion of the scan area or level of detail (LOD) requested on-site will require a formal variation order.');
 
       ty += 4;
@@ -339,7 +395,7 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
       writeSectionHeader('5. DELIVERABLES AND DATA');
       writeClause('5.1.', 'File Formats: Final deliverables will be provided in the formats specified in the quotation (e.g. .RCP, .E57, .RVT, .DWG, .SAT).');
       writeClause('5.2.', 'File Size: 3D Point Cloud datasets are extremely large (Gigabytes to Terabytes). The Client is responsible for ensuring adequate hardware, graphics storage, and software capabilities to process these files.');
-      writeClause('5.3.', 'Accuracy: While survey-grade high-precision scanners are utilized, final BIM models represent existing physical site conditions at the time of scanning. The Company is not liable for subsequent site alterations.');
+      writeClause('5.3.', 'Accuracy: Terrestrial Laser Scanning (TLS) achieves ±2mm tolerances and Hybrid TLS + Mobile SLAM workflows achieve ±5–10mm tolerances as specified in this quotation. Final CAD/BIM models represent existing physical site conditions at the time of scanning, and the Company is not liable for subsequent site alterations.');
       writeClause('5.4.', 'Data Archiving: The Company will retain a backup of raw scan data for 6 months from project completion. Thereafter, archiving is the sole responsibility of the Client.');
 
       ty += 6;
@@ -515,6 +571,7 @@ export function generateTaxInvoicePDF(invoice: any): Promise<Buffer> {
         const lineTotal = Number(item.totalZar || item.total_zar || 0);
         subtotal += lineTotal;
 
+        doc.fontSize(8).font('Helvetica');
         const textHeight = Math.max(18, doc.heightOfString(item.description || 'Service Line Item', { width: 290 }) + 6);
         const isBg = idx % 2 === 1;
         if (isBg) doc.rect(40, y, 515, textHeight).fill('#f8fafc');

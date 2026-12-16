@@ -28,34 +28,122 @@ export interface StructuredInvoice {
   totalZar: number;
 }
 
+export interface ResolvedLeadPricingInputs {
+  payloadObj: Record<string, any>;
+  delivList: string[];
+  customItems: any[];
+  isCustomBoq: boolean;
+  area: number;
+  areaUnknown: boolean;
+  areaBucket: number | undefined;
+  complexity: string;
+  access: string;
+  accuracy: string;
+  bimLevel: string;
+  systems: string[] | string | undefined;
+  travelAccommodationCost: number | undefined;
+  distanceKm: number;
+  finalPrice: number | undefined;
+}
+
+/**
+ * Single source of truth for extracting normalized pricing inputs from any D1-shaped lead
+ * or client object. Shared by both Quote PDF generation and Tax Invoice line-item sync.
+ */
+export function resolveLeadPricingInputs(lead: any): ResolvedLeadPricingInputs {
+  let payloadObj: Record<string, any> = {};
+  if (typeof lead?.payload === 'string') {
+    try {
+      const parsed = JSON.parse(lead.payload || '{}');
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        payloadObj = parsed;
+      }
+    } catch {}
+  } else if (lead?.payload && typeof lead.payload === 'object' && !Array.isArray(lead.payload)) {
+    payloadObj = lead.payload;
+  }
+
+  let delivList: string[] = [];
+  if (Array.isArray(lead?.deliverables)) {
+    delivList = lead.deliverables.map(String).filter(Boolean);
+  } else if (typeof lead?.deliverables === 'string') {
+    try {
+      const parsed = JSON.parse(lead.deliverables);
+      if (Array.isArray(parsed)) {
+        delivList = parsed.map(String).filter(Boolean);
+      } else if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        if (Object.keys(payloadObj).length === 0) {
+          payloadObj = parsed;
+        }
+        if (Array.isArray(parsed.deliverables)) {
+          delivList = parsed.deliverables.map(String).filter(Boolean);
+        }
+      }
+    } catch {}
+  }
+
+  if (delivList.length === 0 && Array.isArray(payloadObj.deliverables)) {
+    delivList = payloadObj.deliverables.map(String).filter(Boolean);
+  }
+
+  const customItems = Array.isArray(lead?.customItems)
+    ? lead.customItems
+    : Array.isArray(payloadObj.customItems)
+      ? payloadObj.customItems
+      : [];
+
+  const isCustomBoq = payloadObj.mode === 'custom' && customItems.length > 0;
+
+  const area = Number(lead?.area || payloadObj.area) || 0;
+  const areaUnknown = Boolean(lead?.areaUnknown ?? payloadObj.areaUnknown);
+  const areaBucket = Number(lead?.areaBucket || payloadObj.areaBucket || lead?.area || payloadObj.area) || undefined;
+  const complexity = String(lead?.complexity || payloadObj.complexity || 'Commercial/Retail/Residential');
+  const access = String(lead?.access || payloadObj.access || 'Standard business hours only');
+  const accuracy = String(lead?.accuracy || payloadObj.accuracy || 'Standard');
+  const bimLevel = String(lead?.bimLevel || payloadObj.bimLevel || payloadObj.lod || '300');
+  const systems = lead?.systems ?? payloadObj.systems;
+
+  const explicitTravel =
+    lead?.travelAccommodationCost ??
+    payloadObj.travelAccommodationCost ??
+    lead?.travelCost ??
+    payloadObj.travelCost;
+  const travelAccommodationCost =
+    explicitTravel != null && explicitTravel !== '' && Number.isFinite(Number(explicitTravel))
+      ? Math.max(0, Number(explicitTravel))
+      : undefined;
+  const distanceKm = Number(lead?.distanceKm || payloadObj.distanceKm || 0) || 0;
+  const finalPrice = Number(lead?.quoteTotal) > 0 ? Number(lead.quoteTotal) : undefined;
+
+  return {
+    payloadObj,
+    delivList,
+    customItems,
+    isCustomBoq,
+    area,
+    areaUnknown,
+    areaBucket,
+    complexity,
+    access,
+    accuracy,
+    bimLevel,
+    systems,
+    travelAccommodationCost,
+    distanceKm,
+    finalPrice,
+  };
+}
+
 /**
  * Returns exact 1-to-1 line item breakdown for a Lead/Quotation (supporting both Custom BoQ and Calculator Engine modes).
  */
 export function getLeadBreakdownItems(lead: any): LineItem[] {
   if (!lead) return [];
 
-  let payloadObj: any = {};
-  if (typeof lead.payload === 'object' && lead.payload !== null && !Array.isArray(lead.payload) && Object.keys(lead.payload).length > 0) {
-    payloadObj = lead.payload;
-  } else if (typeof lead.deliverables === 'string') {
-    try {
-      const parsed = JSON.parse(lead.deliverables);
-      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-        payloadObj = parsed;
-      }
-    } catch {}
-  }
+  const resolved = resolveLeadPricingInputs(lead);
 
-  const customItems = Array.isArray(lead.customItems)
-    ? lead.customItems
-    : Array.isArray(payloadObj.customItems)
-      ? payloadObj.customItems
-      : [];
-
-  const isCustomBoq = (payloadObj.mode === 'custom' || customItems.length > 0) && customItems.length > 0;
-
-  if (isCustomBoq) {
-    return customItems.map((item: any) => {
+  if (resolved.isCustomBoq) {
+    return resolved.customItems.map((item: any) => {
       const qty = Number(item.quantity || 1);
       const unitPrice = Number(item.unitPrice || item.unitPriceZar || 0);
       const total = Number(item.total || item.totalZar || (qty * unitPrice));
@@ -68,39 +156,23 @@ export function getLeadBreakdownItems(lead: any): LineItem[] {
     });
   }
 
-  let delivList: string[] = [];
-  if (Array.isArray(lead.deliverables)) {
-    delivList = lead.deliverables;
-  } else if (Array.isArray(payloadObj.deliverables)) {
-    delivList = payloadObj.deliverables;
-  } else if (typeof lead.deliverables === 'string') {
-    try {
-      const parsed = JSON.parse(lead.deliverables);
-      if (Array.isArray(parsed)) {
-        delivList = parsed;
-      } else if (parsed && Array.isArray(parsed.deliverables)) {
-        delivList = parsed.deliverables;
-      }
-    } catch {}
-  }
-
   const estRange = calculateEstimateRange(DEFAULT_PRICING, {
-    area: Number(lead.area) || 0,
-    complexity: String(lead.complexity || 'Standard'),
-    deliverables: delivList,
-    access: lead.access || payloadObj.access,
-    accuracy: lead.accuracy || payloadObj.accuracy,
-    bimLevel: lead.bimLevel || payloadObj.bimLevel || payloadObj.lod,
-    systems: lead.systems || payloadObj.systems,
-    areaUnknown: Boolean(lead.areaUnknown ?? payloadObj.areaUnknown),
-    areaBucket: Number(lead.areaBucket || payloadObj.areaBucket || lead.area) || undefined,
-    travelAccommodationCost: Number(lead.travelAccommodationCost || payloadObj.travelAccommodationCost || payloadObj.travelCost || 0),
-    distanceKm: Number(lead.distanceKm || payloadObj.distanceKm || 0),
-    finalPrice: Number(lead.quoteTotal) || 0,
+    area: resolved.area,
+    complexity: resolved.complexity,
+    deliverables: resolved.delivList,
+    access: resolved.access,
+    accuracy: resolved.accuracy,
+    bimLevel: resolved.bimLevel,
+    systems: resolved.systems,
+    areaUnknown: resolved.areaUnknown,
+    areaBucket: resolved.areaBucket,
+    travelAccommodationCost: resolved.travelAccommodationCost,
+    distanceKm: resolved.distanceKm,
+    finalPrice: resolved.finalPrice,
   });
 
   const rawLines = estRange.breakdown.lines;
-  const quoteTotal = Number(lead.quoteTotal) || estRange.mid;
+  const quoteTotal = resolved.finalPrice || estRange.mid;
   const sumRaw = rawLines.reduce((acc, l) => acc + (l.amount || 0), 0);
 
   let lines = rawLines.map((l) => ({ ...l }));

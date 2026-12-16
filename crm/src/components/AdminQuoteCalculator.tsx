@@ -224,6 +224,7 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
     formData.append('project', project || '3D Laser Scanning Scoping Project');
     formData.append('area', String(areaUnknown ? range.area : area));
     formData.append('areaUnknown', String(areaUnknown));
+    formData.append('areaBucket', String(areaBucket));
     formData.append('complexity', complexity);
     formData.append('access', access);
     formData.append('accuracy', accuracy);
@@ -482,7 +483,7 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
                     onChange={(e) => setAreaBucket(Number(e.target.value))}
                     className="w-full border border-gray-300 rounded-lg px-3 py-2 text-xs bg-white focus:ring-2 focus:ring-orange-500"
                   >
-                    <option value={100}>Small Commercial / Retail (10 – 150 m²)</option>
+                    <option value={100}>Small Commercial / Retail (50 – 150 m²)</option>
                     <option value={300}>Medium Commercial / Retail (150 – 600 m²)</option>
                     <option value={1000}>Large Commercial / Industrial (600 – 2,500 m²)</option>
                     <option value={5000}>Industrial Plant / Mining Site (2,500 – 15,000 m²)</option>

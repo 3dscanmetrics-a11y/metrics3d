@@ -1318,7 +1318,7 @@
         const query = input.toLowerCase();
         
         if (query.includes('cost') || query.includes('price') || query.includes('how much') || query.includes('estimate')) {
-            return "Our pricing starts at a base mobilization fee of R3,500, plus a per-square-meter rate based on complexity (R25 - R45/sqm). You can use the <a href='index.html#estimator' style='color:var(--primary-cyan);'>Cost Estimator on our homepage</a> to get an instant rough estimate!";
+            return "Pricing starts from a R2,500 mobilization fee (R4,500 minimum project floor) plus progressive per-square-meter rates based on site complexity, deliverables, and capture method (fast Hybrid TLS + SLAM or High-Precision Strict TLS). Use our <a href='/contact#estimator' style='color:var(--primary-cyan);'>Instant Scoping Calculator</a> for a tailored range!";
         }
         else if (query.includes('where') || query.includes('location') || query.includes('operate') || query.includes('city')) {
             return "We operate across South Africa! We have dedicated teams servicing Johannesburg, Cape Town, Durban, Pretoria, and Port Elizabeth.";
@@ -1327,7 +1327,7 @@
             return "We can deliver Raw Point Clouds (via our Cloud Viewer), 2D CAD Drawings, or full 3D BIM/Revit models depending on your project needs.";
         }
         else if (query.includes('accurate') || query.includes('accuracy') || query.includes('precision') || query.includes('tolerance')) {
-            return "Our state-of-the-art laser scanners capture data with sub-millimeter tolerances, ensuring extreme precision for engineering and architectural applications.";
+            return "We offer two survey-grade workflows: Standard Hybrid (Terrestrial TLS control backbone + rapid mobile SLAM infill, ±5–10mm) for fast commercial and as-built capture, and High Precision (Terrestrial TLS only, ±2mm) for industrial plants, MEP tie-ins, and engineering tolerances.";
         }
         else if (query.includes('software') || query.includes('program') || query.includes('view') || query.includes('cad')) {
             return "You don't need any special software! We deliver point clouds via a highly intuitive, browser-based cloud platform where you can measure, crop, and share instantly.";
@@ -1336,7 +1336,7 @@
             return "Hello there! Let me know if you have any questions about our 3D scanning services.";
         }
         else {
-            return "That's a great question, but I'm still learning! For detailed inquiries, please send an email to <strong>info@3dscanmetrics.co.za</strong> or use our contact form.";
+            return "That's a great question, but I'm still learning! For detailed inquiries, please send an email to <strong>isaiah@3dscanmetrics.co.za</strong> or use our contact form.";
         }
     }
 

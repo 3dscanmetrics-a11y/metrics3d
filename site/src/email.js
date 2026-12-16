@@ -737,7 +737,7 @@ export function computeLeadChanges(oldPayload, newPayload, oldEstimate, newEstim
   pushIfChanged('Site Access', oldP.access, newP.access);
   pushIfChanged('Safety / PPE Requirements', oldP.safety, newP.safety);
   pushIfChanged('Power & Lighting', oldP.power, newP.power);
-  pushIfChanged('Accuracy Requirement', oldP.accuracy, newP.accuracy);
+  pushIfChanged('Accuracy Requirement', formatAccuracyLabel(oldP.accuracy), formatAccuracyLabel(newP.accuracy));
 
   const oldDelivCodes = normalizeDeliverableCodes(oldP.deliverables);
   const newDelivCodes = normalizeDeliverableCodes(newP.deliverables);
@@ -1138,7 +1138,7 @@ function buildLeadModel({
       number: 3,
       title: 'Deliverables & Technical Specs',
       rows: [
-        { label: 'Accuracy Requirement', text: cleanStr(p.accuracy) || 'Not specified' },
+        { label: 'Accuracy Requirement', text: formatAccuracyLabel(p.accuracy) },
         { label: 'Deliverables', text: deliverablesText, html: deliverablesHtml },
         ...(hasBim || rawLod
           ? [{ label: 'BIM Level of Development', text: formatBimLod(effectiveLod) }]
@@ -1549,6 +1549,18 @@ function formatBimLod(rawLod) {
   const cleaned = cleanStr(rawLod);
   if (!cleaned) return 'LOD 300';
   return /^lod\b/i.test(cleaned) ? cleaned : `LOD ${cleaned}`;
+}
+
+function formatAccuracyLabel(raw) {
+  const val = cleanStr(raw);
+  if (!val) return 'Not specified';
+  if (val.toLowerCase() === 'standard') {
+    return 'Standard — Hybrid TLS Control + SLAM Infill (±5–10mm)';
+  }
+  if (val.toLowerCase() === 'high precision') {
+    return 'High Precision — Terrestrial TLS Only (±2mm)';
+  }
+  return val;
 }
 
 function formatSystems(systems) {

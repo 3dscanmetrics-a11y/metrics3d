@@ -1,10 +1,10 @@
 'use client';
 
 import { useState, useMemo } from 'react';
-import { Briefcase, ChevronDown, Clock, Ruler, Settings, Trash2 } from 'lucide-react';
+import { Briefcase, ChevronDown, Clock, Cpu, Crosshair, Ruler, Settings, Trash2 } from 'lucide-react';
 import QuoteEditor from './QuoteEditor';
 import { acceptQuoteAndGenerateInvoice, deleteLead } from '../app/actions';
-import { AREA_BUCKETS, calculateEstimateRange, DEFAULT_PRICING } from '@/lib/pricing';
+import { AREA_BUCKETS, calculateEstimateRange, DEFAULT_PRICING, isHighPrecisionAccuracy } from '@/lib/pricing';
 
 type Lead = {
   id: string;
@@ -23,6 +23,7 @@ type Lead = {
   status: string;
   createdAt: string;
   fieldDays: number;
+  processDays?: number;
 };
 
 function deliverableList(raw: unknown) {
@@ -121,7 +122,12 @@ export default function LeadCard({ lead, defaultOpen = false }: { lead: Lead; de
     return calc.formatted;
   }, [payload.publicEstimate, lead.estimateFormatted, calc.formatted]);
 
-  const effectiveFieldDays = lead.fieldDays && lead.fieldDays > 0 ? lead.fieldDays : calc.fieldDays;
+  const effectiveFieldDays = calc.area > 0 ? calc.fieldDays : (lead.fieldDays || 1);
+  const effectiveProcessDays = calc.area > 0 ? calc.processDays : (lead.processDays || 1);
+  const captureMethodLabel = isHighPrecisionAccuracy(String(payload.accuracy || ''))
+    ? 'Strict TLS (±2mm)'
+    : 'Hybrid TLS + SLAM (±5–10mm)';
+  const formatDays = (n: number) => (n === 1 ? '1 Day' : `${n} Days`);
 
   const statusClass =
     lead.status === 'PENDING'
@@ -205,7 +211,7 @@ export default function LeadCard({ lead, defaultOpen = false }: { lead: Lead; de
                     </span>
                     {isAreaUnknown && (
                       <div className="text-[11px] text-amber-700 font-semibold">
-                        Unknown size bucket (Mid: {lead.area} sqm)
+                        Unknown size bucket (Mid: {(areaBucketInfo?.mid ?? calc.area ?? lead.area).toLocaleString('en-ZA')} sqm)
                       </div>
                     )}
                   </div>
@@ -215,6 +221,12 @@ export default function LeadCard({ lead, defaultOpen = false }: { lead: Lead; de
                     <Settings className="w-4 h-4 mr-2" /> Complexity
                   </span>
                   <span className="font-medium text-gray-900">{lead.complexity}</span>
+                </li>
+                <li className="flex justify-between items-start gap-2">
+                  <span className="text-gray-500 flex items-center shrink-0">
+                    <Crosshair className="w-4 h-4 mr-2" /> Capture Method
+                  </span>
+                  <span className="font-medium text-gray-900 text-right">{captureMethodLabel}</span>
                 </li>
                 <li className="flex justify-between">
                   <span className="text-gray-500 flex items-center">
@@ -226,7 +238,13 @@ export default function LeadCard({ lead, defaultOpen = false }: { lead: Lead; de
                   <span className="text-gray-500 flex items-center">
                     <Clock className="w-4 h-4 mr-2" /> Est. Field Time
                   </span>
-                  <span className="font-medium text-gray-900">{effectiveFieldDays} Days</span>
+                  <span className="font-medium text-gray-900">{formatDays(effectiveFieldDays)}</span>
+                </li>
+                <li className="flex justify-between">
+                  <span className="text-gray-500 flex items-center">
+                    <Cpu className="w-4 h-4 mr-2" /> Est. Processing
+                  </span>
+                  <span className="font-medium text-gray-900">{formatDays(effectiveProcessDays)}</span>
                 </li>
               </ul>
               <div className="mt-6 p-4 bg-white rounded-lg border border-orange-200 shadow-xs">

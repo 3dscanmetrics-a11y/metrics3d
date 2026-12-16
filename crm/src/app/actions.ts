@@ -1209,8 +1209,10 @@ export async function createAdminQuote(formData: FormData) {
   const email = String(formData.get('email') || '').trim();
   const project = String(formData.get('project') || '3D Laser Scanning Project').trim();
   const area = Number(formData.get('area')) || 500;
-  const complexity = String(formData.get('complexity') || 'Medium');
-  const access = String(formData.get('access') || 'Standard');
+  const areaUnknown = formData.get('areaUnknown') === 'true';
+  const areaBucket = Number(formData.get('areaBucket')) || undefined;
+  const complexity = String(formData.get('complexity') || 'Commercial/Retail/Residential');
+  const access = String(formData.get('access') || 'Standard business hours only');
   const accuracy = String(formData.get('accuracy') || 'Standard');
   const bimLevel = String(formData.get('bimLevel') || '300');
   const distanceKm = Number(formData.get('distanceKm')) || 0;
@@ -1233,13 +1235,16 @@ export async function createAdminQuote(formData: FormData) {
 
   const range = calculateEstimateRange(DEFAULT_PRICING, {
     area,
+    areaUnknown,
+    areaBucket,
     complexity,
     deliverables,
     access,
     accuracy,
     bimLevel,
     systems,
-    travelAccommodationCost,
+    travelAccommodationCost: travelAccommodationCost > 0 ? travelAccommodationCost : undefined,
+    distanceKm,
   });
 
   let firmAmount = Number(formData.get('firmAmount')) || range.mid;
@@ -1251,12 +1256,15 @@ export async function createAdminQuote(formData: FormData) {
   const payload = {
     mode,
     customItems,
+    areaUnknown,
+    areaBucket: areaBucket ?? (areaUnknown ? area : undefined),
     access,
     accuracy,
     bimLevel,
     systems,
     travelAccommodationCost,
     travelCost: travelAccommodationCost,
+    distanceKm,
     firmAmount,
     deliverables,
   };
@@ -1523,11 +1531,11 @@ function quoteFromForm(formData: FormData) {
   const company = String(formData.get('company') || '').trim();
   const phone = String(formData.get('phone') || '').trim();
   const travelAccommodationCost = Number(formData.get('travelAccommodationCost') || formData.get('travelCost')) || 0;
-  const area = Number(formData.get('area'));
+  const area = Number(formData.get('area')) || 0;
   const areaUnknown = String(formData.get('areaUnknown') || '') === 'true';
   const areaBucket = Number(formData.get('areaBucket') || area) || undefined;
-  const complexity = String(formData.get('complexity') || '');
-  const access = String(formData.get('access') || '');
+  const complexity = String(formData.get('complexity') || 'Commercial/Retail/Residential');
+  const access = String(formData.get('access') || 'Standard business hours only');
   const accuracy = String(formData.get('accuracy') || 'Standard');
   const bimLevel = String(formData.get('bimLevel') || '300');
 
@@ -1577,6 +1585,7 @@ async function persistLeadQuote(
     bimLevel: q.bimLevel,
     travelAccommodationCost: q.travelAccommodationCost,
     travelCost: q.travelAccommodationCost,
+    distanceKm: 0,
   };
 
   await db

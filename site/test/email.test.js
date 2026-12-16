@@ -975,3 +975,79 @@ test('client estimate and manual review emails NEVER leak _origin, IP, ISP, or S
     assert.doesNotMatch(out, /Pretoria, Gauteng, ZA/);
   }
 });
+
+test('accuracy requirement labels format Standard and High Precision clearly while preserving legacy values', () => {
+  const standardLabel = 'Standard — Hybrid TLS Control + SLAM Infill (±5–10mm)';
+  const highPrecisionLabel = 'High Precision — Terrestrial TLS Only (±2mm)';
+  const legacyLabel = 'High (+/- 2mm)';
+
+  const baseArgs = {
+    leadId: 'lead-acc-1',
+    project: 'Industrial Mill Scan',
+    area: 1200,
+    complexity: 'Industrial Facility / Plant',
+    estimate: 'R 48 000 – R 64 000',
+    company: 'MillWorks SA',
+    email: 'ops@millworks.co.za',
+    phone: '+27 82 555 0177',
+  };
+
+  // Standard
+  const stdPayload = { project: baseArgs.project, area: '1200', accuracy: 'Standard', deliverables: ['raw'] };
+  for (const out of [
+    clientEstimateHtml({ ...baseArgs, payload: stdPayload }),
+    clientEstimateText({ ...baseArgs, payload: stdPayload }),
+    leadNotifyHtml({ ...baseArgs, payload: stdPayload }),
+    leadNotifyText({ ...baseArgs, payload: stdPayload }),
+  ]) {
+    assert.ok(out.includes(standardLabel), `Expected Standard accuracy label in output`);
+  }
+
+  // High Precision
+  const hpPayload = { project: baseArgs.project, area: '1200', accuracy: 'High Precision', deliverables: ['raw'] };
+  for (const out of [
+    clientEstimateHtml({ ...baseArgs, payload: hpPayload }),
+    clientEstimateText({ ...baseArgs, payload: hpPayload }),
+    leadNotifyHtml({ ...baseArgs, payload: hpPayload }),
+    leadNotifyText({ ...baseArgs, payload: hpPayload }),
+  ]) {
+    assert.ok(out.includes(highPrecisionLabel), `Expected High Precision accuracy label in output`);
+  }
+
+  // Legacy custom value preserved verbatim
+  const legacyPayload = { project: baseArgs.project, area: '1200', accuracy: legacyLabel, deliverables: ['raw'] };
+  for (const out of [
+    clientEstimateHtml({ ...baseArgs, payload: legacyPayload }),
+    clientEstimateText({ ...baseArgs, payload: legacyPayload }),
+    leadNotifyHtml({ ...baseArgs, payload: legacyPayload }),
+    leadNotifyText({ ...baseArgs, payload: legacyPayload }),
+  ]) {
+    assert.ok(out.includes(legacyLabel), `Expected legacy accuracy label to stay intact`);
+  }
+
+  // Revision diffs use human-readable labels for Standard <-> High Precision and preserve legacy strings
+  const stdToHpDiff = computeLeadChanges(stdPayload, hpPayload, 'R 48 000', 'R 64 000');
+  const accChange = stdToHpDiff.find((c) => c.label === 'Accuracy Requirement');
+  assert.deepEqual(accChange, {
+    label: 'Accuracy Requirement',
+    from: standardLabel,
+    to: highPrecisionLabel,
+  });
+
+  // Case-insensitive match should not produce a spurious diff
+  const caseOnlyDiff = computeLeadChanges(
+    { ...stdPayload, accuracy: 'standard' },
+    { ...stdPayload, accuracy: 'Standard' },
+    'R 48 000',
+    'R 48 000'
+  );
+  assert.equal(caseOnlyDiff.find((c) => c.label === 'Accuracy Requirement'), undefined);
+
+  // Legacy -> High Precision diff preserves legacy string on "from" side
+  const legacyDiff = computeLeadChanges(legacyPayload, hpPayload, 'R 48 000', 'R 64 000');
+  assert.deepEqual(legacyDiff.find((c) => c.label === 'Accuracy Requirement'), {
+    label: 'Accuracy Requirement',
+    from: legacyLabel,
+    to: highPrecisionLabel,
+  });
+});
