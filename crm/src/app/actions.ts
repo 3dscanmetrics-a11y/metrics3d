@@ -474,13 +474,13 @@ export async function sendCustomQuoteEmail(formData: FormData) {
     }
     const quoteTotalNum = Number(lead.quoteTotal || 0);
     const rendered = renderBrandedCrmEmail({
-      preheader: `Formal scoping quotation for ${projectTitle}`,
+      preheader: `Formal quotation for ${projectTitle}`,
       eyebrow: 'Formal Quotation',
-      title: 'Your Formal Scoping Quotation',
+      title: 'Your Formal Quotation',
       channelLabel: '3D Scan Metrics Quotes',
       plainBody:
         messageBody ||
-        `Hi ${String(lead.name || 'there')},\n\nPlease find attached your formal scoping quotation for ${projectTitle}.\n\nPlease reply directly if you have any questions or would like to confirm site mobilisation dates.`,
+        `Hi ${String(lead.name || 'there')},\n\nPlease find attached your formal quotation for ${projectTitle}.\n\nPlease reply directly if you have any questions or would like to confirm site mobilisation dates.`,
       summaryRows,
       highlightLabel: quoteTotalNum > 0 ? 'Quoted Total' : undefined,
       highlightValue: quoteTotalNum > 0 ? formatZarCurrency(quoteTotalNum) : undefined,
@@ -569,13 +569,13 @@ export async function sendCustomInvoiceEmail(formData: FormData) {
     }
 
     const rendered = renderBrandedCrmEmail({
-      preheader: `Tax Invoice ${invRef} for ${projectTitle}`,
-      eyebrow: 'Tax Invoice',
-      title: 'Tax Invoice & Payment Details',
+      preheader: `Invoice ${invRef} for ${projectTitle}`,
+      eyebrow: 'Invoice',
+      title: 'Invoice & Payment Details',
       channelLabel: '3D Scan Metrics Invoicing',
       plainBody:
         messageBody ||
-        `Dear ${inv.contactName || inv.clientName || 'Valued Client'},\n\nPlease find attached your Tax Invoice ${invRef} for ${projectTitle}.\n\nPayment terms and banking details are provided in the attached PDF.`,
+        `Dear ${inv.contactName || inv.clientName || 'Valued Client'},\n\nPlease find attached your Invoice ${invRef} for ${projectTitle}.\n\nPayment terms and banking details are provided in the attached PDF.`,
       summaryRows,
       highlightLabel: paidAmount > 0 ? 'Balance Due' : 'Amount Due',
       highlightValue: formatZarCurrency(paidAmount > 0 ? balanceDue : totalAmount),
@@ -633,11 +633,11 @@ export async function sendInvoiceEmail(invoiceId: string) {
     }
 
     const rendered = renderBrandedCrmEmail({
-      preheader: `Tax Invoice ${invRef} for ${projectTitle}`,
-      eyebrow: 'Tax Invoice',
-      title: 'Tax Invoice & Payment Details',
+      preheader: `Invoice ${invRef} for ${projectTitle}`,
+      eyebrow: 'Invoice',
+      title: 'Invoice & Payment Details',
       channelLabel: '3D Scan Metrics Invoicing',
-      plainBody: `Dear ${inv.contactName || inv.clientName || 'Valued Client'},\n\nPlease find attached your Tax Invoice ${invRef} for ${projectTitle}.\n\nPayment terms and banking details are specified in the attached PDF invoice. Please reply with proof of payment once processed.`,
+      plainBody: `Dear ${inv.contactName || inv.clientName || 'Valued Client'},\n\nPlease find attached your Invoice ${invRef} for ${projectTitle}.\n\nPayment terms and banking details are specified in the attached PDF invoice. Please reply with proof of payment once processed.`,
       summaryRows,
       highlightLabel: paidAmount > 0 ? 'Balance Due' : 'Amount Due',
       highlightValue: formatZarCurrency(paidAmount > 0 ? balanceDue : totalAmount),
@@ -870,7 +870,7 @@ export async function sendInvoiceReminder(
   const fmtZAR = (val: number) =>
     new Intl.NumberFormat('en-ZA', { style: 'currency', currency: 'ZAR' }).format(val || 0);
 
-  // Build both PDFs: 1) Tax Invoice PDF and 2) Per-Project Statement of Account PDF
+  // Build both PDFs: 1) Invoice PDF and 2) Per-Project Statement of Account PDF
   const invoicePdfBuffer = await generateTaxInvoicePDF(inv);
 
   const projectInvoices = allInvoices.filter((other: any) => {
@@ -911,7 +911,7 @@ export async function sendInvoiceReminder(
     subjectLabel = `2nd Overdue Notice: Invoice ${invRef} — ${projectScope}`;
     headingBadge = '2nd Overdue Payment Follow-Up · 14+ Days Past Due';
     emailTitle = 'Second Overdue Payment Notice';
-    introText = `We are following up regarding invoice ${invRef} for project ${projectScope}, which became due on ${dueDateDisplay}. Please find both your updated Tax Invoice and Project Statement of Account attached.`;
+    introText = `We are following up regarding invoice ${invRef} for project ${projectScope}, which became due on ${dueDateDisplay}. Please find both your updated Invoice and Project Statement of Account attached.`;
   } else if (stage === 'STAGE_7_DAYS') {
     subjectLabel = `Overdue Invoice Reminder: ${invRef} — ${projectScope}`;
     headingBadge = '1st Overdue Payment Reminder · 7+ Days Past Due';
@@ -921,7 +921,7 @@ export async function sendInvoiceReminder(
 
   const safeProject = projectScope.replace(/[^a-zA-Z0-9_-]/g, '_');
   const safeClient = String(inv.clientCompany || inv.clientName || 'Client').replace(/[^a-zA-Z0-9_-]/g, '_');
-  const taxInvoiceFilename = `Tax_Invoice_${invRef}_${safeProject}.pdf`;
+  const invoiceFilename = `Invoice_${invRef}_${safeProject}.pdf`;
   const statementFilename = `Statement_${safeClient}_${safeProject}.pdf`;
 
   if (process.env.RESEND_API_KEY) {
@@ -941,7 +941,7 @@ export async function sendInvoiceReminder(
       ],
       highlightLabel: 'Net Balance Outstanding',
       highlightValue: fmtZAR(balanceDue),
-      attachmentNames: [taxInvoiceFilename, statementFilename],
+      attachmentNames: [invoiceFilename, statementFilename],
       calloutTitle: 'Banking Details (EFT)',
       calloutText: `First National Bank (FNB) · Account Name: Freelance Geomatics ZA (Pty) Ltd · Account No: 62909760185 · Branch: 250655 · Reference: ${invRef}`,
       footnote:
@@ -962,7 +962,7 @@ export async function sendInvoiceReminder(
       text: rendered.text,
       attachments: [
         {
-          filename: taxInvoiceFilename,
+          filename: invoiceFilename,
           content: invoicePdfBuffer,
         },
         {
@@ -1395,11 +1395,11 @@ export async function sendQuoteEmail(id: string) {
       const quoteTotalNum = Number(lead.quoteTotal || 0);
 
       const rendered = renderBrandedCrmEmail({
-        preheader: `Formal scoping quotation for ${projectTitle}`,
+        preheader: `Formal quotation for ${projectTitle}`,
         eyebrow: 'Formal Quotation',
-        title: 'Your Formal Scoping Quotation',
+        title: 'Your Formal Quotation',
         channelLabel: '3D Scan Metrics Quotes',
-        plainBody: `Hi ${(lead.name as string) || 'there'},\n\nThank you for reaching out regarding ${projectTitle}.\n\nPlease find attached your formal scoping quotation based on your project parameters. Feel free to reply directly with any questions or to confirm site mobilisation dates.`,
+        plainBody: `Hi ${(lead.name as string) || 'there'},\n\nThank you for reaching out regarding ${projectTitle}.\n\nPlease find attached your formal quotation based on your project parameters. Feel free to reply directly with any questions or to confirm site mobilisation dates.`,
         summaryRows,
         highlightLabel: quoteTotalNum > 0 ? 'Quoted Total' : undefined,
         highlightValue: quoteTotalNum > 0 ? formatZarCurrency(quoteTotalNum) : undefined,
@@ -1456,11 +1456,11 @@ export async function approveLead(id: string) {
       const quoteTotalNum = Number(lead.quoteTotal || 0);
 
       const rendered = renderBrandedCrmEmail({
-        preheader: `Formal scoping quotation for ${projectTitle}`,
+        preheader: `Formal quotation for ${projectTitle}`,
         eyebrow: 'Formal Quotation',
-        title: 'Your Formal Scoping Quotation',
+        title: 'Your Formal Quotation',
         channelLabel: '3D Scan Metrics Quotes',
-        plainBody: `Hi ${(lead.name as string) || 'there'},\n\nThank you for reaching out regarding ${projectTitle}.\n\nPlease find attached your formal scoping quotation based on the parameters from your request. We will follow up shortly to confirm availability and next steps.`,
+        plainBody: `Hi ${(lead.name as string) || 'there'},\n\nThank you for reaching out regarding ${projectTitle}.\n\nPlease find attached your formal quotation based on the parameters from your request. We will follow up shortly to confirm availability and next steps.`,
         summaryRows,
         highlightLabel: quoteTotalNum > 0 ? 'Quoted Total' : undefined,
         highlightValue: quoteTotalNum > 0 ? formatZarCurrency(quoteTotalNum) : undefined,
@@ -1682,11 +1682,11 @@ export async function sendFormalQuote(formData: FormData) {
       const quoteTotalNum = Number(q.firm || updated.quoteTotal || 0);
 
       const rendered = renderBrandedCrmEmail({
-        preheader: `Formal scoping quotation for ${projectTitle}`,
+        preheader: `Formal quotation for ${projectTitle}`,
         eyebrow: 'Formal Quotation',
-        title: 'Your Formal Scoping Quotation',
+        title: 'Your Formal Quotation',
         channelLabel: '3D Scan Metrics Quotes',
-        plainBody: `Hi ${updated.name || 'there'},\n\nThank you for your enquiry regarding ${projectTitle}.\n\nPlease find attached your formal scoping quotation. Reply directly to this email if you would like to confirm scope, schedule site mobilisation, or discuss any adjustments.`,
+        plainBody: `Hi ${updated.name || 'there'},\n\nThank you for your enquiry regarding ${projectTitle}.\n\nPlease find attached your formal quotation. Reply directly to this email if you would like to confirm scope, schedule site mobilisation, or discuss any adjustments.`,
         summaryRows,
         highlightLabel: quoteTotalNum > 0 ? 'Quoted Total' : undefined,
         highlightValue: quoteTotalNum > 0 ? formatZarCurrency(quoteTotalNum) : undefined,

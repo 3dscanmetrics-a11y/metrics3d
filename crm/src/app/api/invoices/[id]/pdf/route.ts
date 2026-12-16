@@ -81,7 +81,7 @@ export async function GET(
       status: 200,
       headers: {
         'Content-Type': 'application/pdf',
-        'Content-Disposition': `inline; filename="Tax_Invoice_${String(invoice.project || '3DScanMetrics').replace(/\s+/g, '_')}.pdf"`,
+        'Content-Disposition': `inline; filename="Invoice_${String(invoice.project || '3DScanMetrics').replace(/\s+/g, '_')}.pdf"`,
         'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0',
         'Pragma': 'no-cache',
         'Expires': '0',
@@ -89,6 +89,6 @@ export async function GET(
     });
   } catch (err: any) {
     console.error('[Invoice PDF Error]', err);
-    return new Response('Failed to generate Tax Invoice PDF', { status: 500 });
+    return new Response('Failed to generate Invoice PDF', { status: 500 });
   }
 }

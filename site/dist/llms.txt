@@ -1,6 +1,6 @@
 # 3D Scan Metrics
 
-> Survey-grade 3D Laser Scanning, Building Laser Scanning, Industrial & Plant Laser Scanning, As-Built Laser Scanning, Scan-to-BIM (Autodesk Revit LOD 200–500), Reverse Engineering (STEP/IGES), and Quality Inspection across South Africa & SADC Cross-Border Deployment.
+> Survey-grade 3D Laser Scanning, Building Laser Scanning, Industrial & Plant Laser Scanning, As-Built Laser Scanning, Scan-to-BIM (Autodesk Revit LOD 100–400), Reverse Engineering (STEP/IGES), and Quality Inspection across South Africa & SADC Cross-Border Deployment.
 
 ## Overview
 3D Scan Metrics delivers high-definition terrestrial and mobile LiDAR reality capture at ±2mm accuracy for architects, EPCM contractors, structural and MEP engineers, mine operators, and property developers. Based in Gauteng with 24–48h Gauteng mobilisation, our field teams deploy nationwide across South Africa and cross-border throughout the SADC region (Angola, Namibia, Zambia, Zimbabwe, Botswana, DRC, Eswatini, and Mozambique).
@@ -11,14 +11,14 @@
 ## Core Services
 - [All 3D Scanning Services](https://www.3dscanmetrics.co.za/services/)
 - [3D Laser Scanning](https://www.3dscanmetrics.co.za/services/3d-laser-scanning/): High-definition Building Laser Scanning, Industrial & Plant Laser Scanning, and As-Built Laser Scanning at ±2mm accuracy.
-- [Scan-to-BIM (Autodesk Revit LOD 200–500)](https://www.3dscanmetrics.co.za/services/scan-to-bim/): Architectural, structural, MEP, and site/civil BIM models authored directly from registered point clouds.
+- [Scan-to-BIM (Autodesk Revit LOD 100–400)](https://www.3dscanmetrics.co.za/services/scan-to-bim/): Architectural, structural, MEP, and site/civil BIM models authored directly from registered point clouds.
 - [Reverse Engineering (STEP/IGES)](https://www.3dscanmetrics.co.za/services/reverse-engineering/): Parametric 3D CAD reconstruction of legacy plant, piping, chutes, and mechanical assemblies in STEP/IGES formats.
 - [Quality Inspection](https://www.3dscanmetrics.co.za/services/quality-inspection/): Deviation heatmaps, floor flatness/levelness verification, structural deflection checks, and as-built vs. design QA/QC.
 
 ## Technical Specifications & Deliverables
 - **Accuracy:** ±2mm survey-grade point cloud registration, tie-in to local or national coordinate systems (Hartebeesthoek94 / Lo grids).
 - **Mobilisation:** 24–48h Gauteng mobilisation; rapid nationwide South Africa & SADC Cross-Border Deployment.
-- **Deliverable Formats:** `.RCP`, `.E57`, `.LAS` (registered point clouds), `.RVT` (Autodesk Revit BIM LOD 200–500), `.DWG` (2D CAD as-built plans, sections, elevations), `.STEP`/`.IGES` (reverse-engineered CAD), and topographical meshes.
+- **Deliverable Formats:** `.RCP`, `.E57`, `.LAS` (registered point clouds), `.RVT` (Autodesk Revit BIM LOD 100–400), `.DWG` (2D CAD as-built plans, sections, elevations), `.STEP`/`.IGES` (reverse-engineered CAD), and topographical meshes.
 
 ## Industries Served
 - [Property Development & Commercial Architecture](https://www.3dscanmetrics.co.za/industry-property-development)

@@ -19,7 +19,9 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
       doc.on('end', () => resolve(Buffer.concat(chunks)));
       doc.on('error', reject);
 
-      const issueDate = new Date().toLocaleDateString('en-GB');
+      const today = new Date();
+      const issueDate = today.toLocaleDateString('en-ZA', { year: 'numeric', month: 'short', day: 'numeric' });
+      const quoteNo = `QT-${String(lead.id || '001').slice(0, 8).toUpperCase()}`;
 
       // Helper function to draw top header bar on T&C pages
       const drawHeaderBar = () => {
@@ -41,7 +43,7 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
       };
 
       // ==========================================
-      // PAGE 1: FORMAL SCOPING QUOTATION
+      // PAGE 1: FORMAL QUOTATION
       // ==========================================
 
       // Official Logo
@@ -63,30 +65,31 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
       doc.text('Contact Person: Isaiah Mpofu', 98, 95);
       doc.text('Cell: +27 82 733 6873', 98, 105);
 
-      const today = new Date();
       const expiryDateObj = new Date(today.getTime() + 30 * 24 * 60 * 60 * 1000);
       const expiryDateStr = expiryDateObj.toLocaleDateString('en-ZA', { year: 'numeric', month: 'short', day: 'numeric' });
 
       // Quote Metadata (Right Header)
-      doc.fillColor('#0f172a').fontSize(8.5).font('Helvetica-Bold').text(`Issue Date: ${issueDate}`, 360, 36, { align: 'right' });
-      doc.fillColor('#ea580c').fontSize(8.5).font('Helvetica-Bold').text(`Valid Until: ${expiryDateStr}`, 360, 48, { align: 'right' });
+      doc.fillColor('#ea580c').fontSize(12).font('Helvetica-Bold').text('QUOTATION', 360, 32, { align: 'right' });
+      doc.fillColor('#0f172a').fontSize(8.5).font('Helvetica-Bold').text(`Quote #: ${quoteNo}`, 360, 47, { align: 'right' });
+      doc.fillColor('#475569').fontSize(8).font('Helvetica').text(`Issue Date: ${issueDate}`, 360, 58, { align: 'right' });
+      doc.fillColor('#ea580c').fontSize(8).font('Helvetica-Bold').text(`Valid Until: ${expiryDateStr}`, 360, 68, { align: 'right' });
 
-      doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#0f172a').text('Quote to: ', 330, 68, { continued: true });
+      doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#0f172a').text('Quote to: ', 330, 82, { continued: true });
       doc.font('Helvetica').text(lead.company || lead.name || 'Valued Client');
-      
-      doc.font('Helvetica-Bold').text('Contact Person: ', 330, 80, { continued: true });
+
+      doc.font('Helvetica-Bold').text('Contact Person: ', 330, 93, { continued: true });
       doc.font('Helvetica').text(lead.name || '');
 
-      doc.font('Helvetica-Bold').text('Email: ', 330, 92, { continued: true });
+      doc.font('Helvetica-Bold').text('Email: ', 330, 104, { continued: true });
       doc.font('Helvetica').text(lead.email || '');
 
       if (lead.phone) {
-        doc.font('Helvetica-Bold').text('Cell: ', 330, 104, { continued: true });
+        doc.font('Helvetica-Bold').text('Cell: ', 330, 115, { continued: true });
         doc.font('Helvetica').text(lead.phone);
       }
 
       // Separator Line
-      doc.moveTo(40, 125).lineTo(555, 125).strokeColor('#e2e8f0').lineWidth(1).stroke();
+      doc.moveTo(40, 132).lineTo(555, 132).strokeColor('#e2e8f0').lineWidth(1).stroke();
 
       // Resolve pricing & payload inputs using shared single-source-of-truth helper
       const resolved = resolveLeadPricingInputs(lead);
@@ -145,7 +148,7 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
       const totalDays = Math.max(1, fieldDays + processDays);
 
       // Project Specifications Header (dynamic height advancement — zero overlap)
-      let y = 135;
+      let y = 142;
       const writeMetaRow = (label: string, value: string) => {
         const fullText = `${label} ${value}`;
         doc.fontSize(9.5).font('Helvetica-BoldOblique').fillColor('#0f172a');
@@ -315,8 +318,8 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
       const totalTitleHeight = doc.heightOfString(totalBarTitle, { width: 315 });
       const totalBarHeight = Math.max(24, totalTitleHeight + 12);
 
-      // Page-break guard before Grand Total bar + Banking Details box
-      if (y + totalBarHeight + 115 > 785) {
+      // Page-break guard before Grand Total bar + VAT strip + Banking Details box
+      if (y + totalBarHeight + 135 > 785) {
         doc.addPage();
         drawHeaderBar();
         y = 80;
@@ -328,7 +331,15 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
       doc.text(totalBarTitle, 48, y + 6, { width: 315 });
       const amountTopOffset = Math.max(6, (totalBarHeight - 12) / 2);
       doc.fontSize(10).text(`Grand Total: ${formatZAR(quoteTotal)}`, 365, y + amountTopOffset, { width: 180, align: 'right' });
-      y += totalBarHeight + 10;
+      y += totalBarHeight;
+
+      // NON-VAT VENDOR STATUS STRIP
+      doc.lineWidth(0.6).rect(40, y, 515, 18).fillAndStroke('#f8fafc', '#e2e8f0');
+      doc.fillColor('#475569').fontSize(7.5).font('Helvetica')
+        .text('VAT Status: Non-VAT Vendor (No VAT Applicable)', 48, y + 5, { width: 290 });
+      doc.fillColor('#0f172a').fontSize(7.5).font('Helvetica-Bold')
+        .text(`Total Payable (ZAR): ${formatZAR(quoteTotal)}`, 345, y + 5, { width: 200, align: 'right' });
+      y += 18 + 10;
 
       // ==========================================
       // BANKING & PAYMENT DETAILS BOX
@@ -340,7 +351,7 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
       
       y += 24;
       doc.fillColor('#334155').fontSize(8).font('Helvetica');
-      doc.font('Helvetica-Bold').text('Payment reference: ', 50, y, { continued: true }).font('Helvetica').text(lead.company || lead.name || 'Client Name');
+      doc.font('Helvetica-Bold').text('Payment reference: ', 50, y, { continued: true }).font('Helvetica').text(`${quoteNo} (${lead.company || lead.name || 'Client Name'})`);
       y += 12;
       doc.font('Helvetica-Bold').text('Bank: ', 50, y, { continued: true }).font('Helvetica').text('First National Bank (FNB)');
       y += 12;
@@ -377,7 +388,7 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
       writeSectionHeader('1. DEFINITIONS');
       writeClause('1.1.', '"The Company" refers to Freelance Geomatics ZA (Pty) Ltd.');
       writeClause('1.2.', '"The Client" refers to the entity requesting the 3D laser scanning services.');
-      writeClause('1.3.', '"Services" refers strictly to 3D Laser Scanning, Point Cloud Registration, 2D Drafting, and 3D Revit BIM Modelling.');
+      writeClause('1.3.', '"Services" refers strictly to 3D Laser Scanning, Point Cloud Registration, Topographical Survey / Mesh Generation, 2D CAD Drafting, and 3D Revit BIM Modelling.');
 
       ty += 4;
       // 2. QUOTATION VALIDITY
@@ -388,8 +399,8 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
       ty += 4;
       // 3. PAYMENT TERMS
       writeSectionHeader('3. PAYMENT TERMS');
-      writeClause('3.1.', 'Deposit: A 50% deposit is required upon quotation acceptance to secure equipment allocation and mobilize the scanning team.');
-      writeClause('3.2.', 'Final Payment: The remaining 50% balance is strictly due prior to the release of final CAD/BIM deliverables.');
+      writeClause('3.1.', 'Deposit: A 50% deposit is required upon quotation acceptance to secure equipment allocation and mobilise the scanning team.');
+      writeClause('3.2.', 'Final Payment: The remaining 50% balance is strictly due prior to the release of final point cloud, CAD, or BIM deliverables.');
       writeClause('3.3.', 'Banking Details: First National Bank (FNB) | Account No: 62909760185 | Branch Code: 250655.');
 
       ty += 4;
@@ -418,14 +429,14 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
       ty += 6;
       // 6. EXCLUSIONS
       writeSectionHeader('6. EXCLUSIONS');
-      writeClause('6.1.', 'Unless explicitly itemized in the quote, Services do not include: Sub-surface GPR utility detection, structural rebar scanning, or soil investigation.');
+      writeClause('6.1.', 'Unless explicitly itemised in the quote, Services do not include: Sub-surface GPR utility detection, structural rebar scanning, or soil investigation.');
       writeClause('6.2.', 'Destructive testing or invasive inspection (e.g. opening ceilings, drilling inspection holes).');
-      writeClause('6.3.', 'Confined space scanning unless specialized safety permits, breathing apparatus, and certified harnesses are quoted.');
+      writeClause('6.3.', 'Confined space scanning unless specialised safety permits, breathing apparatus, and certified harnesses are quoted.');
 
       ty += 6;
       // 7. INTELLECTUAL PROPERTY
-      writeSectionHeader('7. INTELLECTUAL PROPERTY & DATA LICENSE');
-      writeClause('7.1.', 'All raw Point Clouds and 3D Models remain the property of the Company until full payment is received. Upon receipt of final payment, the Client is granted an irrevocable perpetual license to use the data for the specified project.');
+      writeSectionHeader('7. INTELLECTUAL PROPERTY & DATA LICENCE');
+      writeClause('7.1.', 'All raw Point Clouds and 3D Models remain the property of the Company until full payment is received. Upon receipt of final payment, the Client is granted an irrevocable perpetual licence to use the data for the specified project.');
 
       ty += 20;
 
@@ -596,8 +607,13 @@ export function generateTaxInvoicePDF(invoice: any): Promise<Buffer> {
         doc.fillColor('#334155').fontSize(8).font('Helvetica');
         doc.text(item.description || 'Service Line Item', 48, y + 3, { width: 290 });
         doc.text(String(item.quantity || 1), 345, y + 3, { width: 35, align: 'center' });
-        doc.text(formatZAR(item.unitPriceZar || item.unit_price_zar || lineTotal), 385, y + 3, { width: 75, align: 'right' });
-        doc.fillColor('#0f172a').font('Helvetica-Bold').text(formatZAR(lineTotal), 465, y + 3, { width: 80, align: 'right' });
+        if (lineTotal === 0) {
+          doc.fillColor('#64748b').font('Helvetica').text('—', 385, y + 3, { width: 75, align: 'right' });
+          doc.fillColor('#64748b').font('Helvetica').text('Included', 465, y + 3, { width: 80, align: 'right' });
+        } else {
+          doc.text(formatZAR(item.unitPriceZar || item.unit_price_zar || lineTotal), 385, y + 3, { width: 75, align: 'right' });
+          doc.fillColor('#0f172a').font('Helvetica-Bold').text(formatZAR(lineTotal), 465, y + 3, { width: 80, align: 'right' });
+        }
 
         y += textHeight;
       });

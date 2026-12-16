@@ -548,7 +548,7 @@ export default function InvoiceManagement({
         )
       );
       setMessage(
-        `Payment reminder sent to ${res.to} for ${invNo} (attached Tax Invoice PDF + Project Statement PDF).`
+        `Payment reminder sent to ${res.to} for ${invNo} (attached Invoice PDF + Project Statement PDF).`
       );
       setReminderModalInvoice(null);
       setReminderEmailInput('');
@@ -1791,7 +1791,7 @@ export default function InvoiceManagement({
                   </span>
                   <span className="inline-flex items-center space-x-1 bg-orange-50 text-orange-800 border border-orange-200 rounded-md px-2 py-0.5 text-[10px] font-bold">
                     <FileText className="w-3 h-3 text-orange-600" />
-                    <span>Tax Invoice PDF</span>
+                    <span>Invoice PDF</span>
                   </span>
                   <span className="inline-flex items-center space-x-1 bg-amber-50 text-amber-800 border border-amber-200 rounded-md px-2 py-0.5 text-[10px] font-bold">
                     <FileText className="w-3 h-3 text-amber-600" />
@@ -1896,7 +1896,7 @@ export default function InvoiceManagement({
 
                 {/* Subtle Helper Note */}
                 <p className="text-[11px] text-gray-500 leading-relaxed">
-                  All listed recipients will receive both manual and automated scheduled reminders (with Tax Invoice &amp; Project Statement PDFs attached). Replies go directly to{' '}
+                  All listed recipients will receive both manual and automated scheduled reminders (with Invoice &amp; Project Statement PDFs attached). Replies go directly to{' '}
                   <span className="font-semibold text-gray-700">isaiah@3dscanmetrics.co.za</span>.
                 </p>
               </div>

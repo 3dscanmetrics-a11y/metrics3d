@@ -38,8 +38,8 @@ export default function SendEmailModal({
   );
   const [message, setMessage] = useState(
     type === 'quote'
-      ? `Hi ${defaultClientName || 'there'},\n\nPlease find attached your formal scoping quotation for ${defaultProject || 'the project'}.\n\nPlease let me know if you have any questions or would like to confirm mobilisation dates.`
-      : `Dear ${defaultClientName || 'Valued Client'},\n\nPlease find attached your tax invoice for ${defaultProject || 'the project'}.\n\nPayment terms and banking details are provided in the attached PDF. Please reply with proof of payment once processed.`
+      ? `Hi ${defaultClientName || 'there'},\n\nPlease find attached your formal quotation for ${defaultProject || 'the project'}.\n\nPlease let me know if you have any questions or would like to confirm mobilisation dates.`
+      : `Dear ${defaultClientName || 'Valued Client'},\n\nPlease find attached your invoice for ${defaultProject || 'the project'}.\n\nPayment terms and banking details are provided in the attached PDF. Please reply with proof of payment once processed.`
   );
 
   const [additionalFiles, setAdditionalFiles] = useState<AttachedFile[]>([]);
