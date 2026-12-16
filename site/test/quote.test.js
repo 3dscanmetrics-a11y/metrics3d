@@ -4,11 +4,13 @@ import assert from 'node:assert/strict';
 import { handleQuote, sanitizeEditablePayload, resolveFromEmail } from '../src/quote.js';
 import { createEditToken } from '../src/token.js';
 
-function createMockDb(initialLeads = [], { forceUpdateChanges } = {}) {
+function createMockDb(initialLeads = [], { forceUpdateChanges, failLogsTable = false } = {}) {
   const leads = new Map(initialLeads.map((row) => [row.id, { ...row }]));
+  const logs = [];
 
   return {
     leads,
+    logs,
     prepare(sql) {
       return {
         _params: [],
@@ -20,6 +22,31 @@ function createMockDb(initialLeads = [], { forceUpdateChanges } = {}) {
           if (sql.includes('FROM pricing_config')) {
             return null;
           }
+          if (sql.includes('FROM ai_automation_logs')) {
+            if (failLogsTable) {
+              throw new Error('no such table: ai_automation_logs');
+            }
+            const entityId = this._params[0];
+            if (sql.includes("action_type = 'QUOTE_SUBMIT'")) {
+              const cnt = logs.filter(
+                (r) =>
+                  r.entity_type === 'quote_ip' &&
+                  r.entity_id === entityId &&
+                  r.action_type === 'QUOTE_SUBMIT'
+              ).length;
+              return { cnt };
+            }
+            if (sql.includes("action_type = 'CLIENT_EDIT'")) {
+              const cnt = logs.filter(
+                (r) =>
+                  r.entity_type === 'lead' &&
+                  r.entity_id === entityId &&
+                  r.action_type === 'CLIENT_EDIT'
+              ).length;
+              return { cnt };
+            }
+            return { cnt: 0 };
+          }
           if (sql.includes('FROM leads WHERE id = ?')) {
             const id = this._params[0];
             const row = leads.get(id);
@@ -28,6 +55,34 @@ function createMockDb(initialLeads = [], { forceUpdateChanges } = {}) {
           return null;
         },
         async run() {
+          if (sql.startsWith('INSERT INTO ai_automation_logs')) {
+            if (failLogsTable) {
+              throw new Error('no such table: ai_automation_logs');
+            }
+            if (sql.includes("'QUOTE_SUBMIT'")) {
+              const [id, entity_id, status, result_json] = this._params;
+              logs.push({
+                id,
+                entity_type: 'quote_ip',
+                entity_id,
+                action_type: 'QUOTE_SUBMIT',
+                status,
+                result_json,
+              });
+            } else if (sql.includes("'CLIENT_EDIT'")) {
+              const [id, entity_id, result_json] = this._params;
+              logs.push({
+                id,
+                entity_type: 'lead',
+                entity_id,
+                action_type: 'CLIENT_EDIT',
+                status: 'COMPLETED',
+                result_json,
+              });
+            }
+            return { success: true, meta: { changes: 1 } };
+          }
+
           if (sql.startsWith('INSERT INTO leads')) {
             const [
               id,
@@ -47,6 +102,7 @@ function createMockDb(initialLeads = [], { forceUpdateChanges } = {}) {
               estimate_high,
               field_days,
               process_days,
+              status = 'new',
             ] = this._params;
             leads.set(id, {
               id,
@@ -66,7 +122,7 @@ function createMockDb(initialLeads = [], { forceUpdateChanges } = {}) {
               estimate_high,
               field_days,
               process_days,
-              status: 'new',
+              status,
             });
             return { success: true, meta: { changes: 1 } };
           }
@@ -197,6 +253,7 @@ test('POST -> GET -> PUT /api/quote full round-trip with signed edit link and re
     assert.equal(postRes.status, 200);
     const postData = await postRes.json();
     assert.equal(postData.success, true);
+    assert.equal(postData.mode, 'instant');
     assert.ok(postData.leadId);
     await postCtx.flush();
 
@@ -436,6 +493,9 @@ test('sanitizeEditablePayload only allows calculator fields and maps site_locati
     publicLow: 8000,
     token: 'should-strip',
     leadId: 'should-strip',
+    _verification: { tier: 'instant' },
+    hp_website: 'spam',
+    formElapsedMs: 12000,
     __proto__: {},
   });
 
@@ -629,4 +689,453 @@ test('POST and PUT /api/quote fall back to default From address when env.FROM_EM
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('POST /api/quote routes personal email lead to manual_review with zero price leakage and no edit link', async () => {
+  const db = createMockDb();
+  const env = {
+    DB: db,
+    EDIT_TOKEN_SECRET: 'test-secret-manual-review-111',
+    RESEND_API_KEY: 're_test_key',
+    LEAD_NOTIFY_EMAIL: 'isaiah@3dscanmetrics.co.za',
+  };
+
+  const sentEmails = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    sentEmails.push(JSON.parse(init.body));
+    return { ok: true, json: async () => ({ id: `email-${sentEmails.length}` }) };
+  };
+
+  try {
+    const ctx = createCtx();
+    const res = await handleQuote(
+      new Request('https://www.3dscanmetrics.co.za/api/quote', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '198.51.100.140',
+        },
+        body: JSON.stringify({
+          email: 'thabo.mokoena@gmail.com',
+          phone: '+27 82 555 0144',
+          contact: 'Thabo Mokoena',
+          company: 'TM Renovations',
+          project: 'Sandton Office As-Built',
+          location: 'Sandton, Gauteng',
+          area: '1000',
+          complexity: 'Commercial/Retail/Residential',
+          deliverables: ['raw', 'cad'],
+          formElapsedMs: 32000,
+        }),
+      }),
+      env,
+      ctx
+    );
+
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.success, true);
+    assert.equal(data.mode, 'manual_review');
+    assert.ok(data.leadId);
+    assert.equal(data.estimate, undefined);
+    assert.equal(data.low, undefined);
+    assert.equal(data.mid, undefined);
+    assert.equal(data.high, undefined);
+    await ctx.flush();
+
+    // Lead saved in DB as status='new' with _verification
+    const savedLead = db.leads.get(data.leadId);
+    assert.ok(savedLead);
+    assert.equal(savedLead.status, 'new');
+    const storedPayload = JSON.parse(savedLead.payload_json);
+    assert.equal(storedPayload._verification.tier, 'manual_review');
+    assert.equal(storedPayload.formElapsedMs, undefined);
+
+    // 2 emails: manual-review confirmation to client + admin alert to Isaiah
+    assert.equal(sentEmails.length, 2);
+    const [clientEmail, adminEmail] = sentEmails;
+    assert.equal(clientEmail.to, 'thabo.mokoena@gmail.com');
+    assert.equal(clientEmail.reply_to, 'isaiah@3dscanmetrics.co.za');
+    assert.equal(clientEmail.subject, 'Scoping Request Received - Sandton Office As-Built');
+    assert.match(clientEmail.html, /Scoping Request Received/);
+    assert.match(clientEmail.html, /Reply to Our Engineer/);
+    assert.doesNotMatch(clientEmail.html, /Edit Your Answers|contact\?edit=/);
+    assert.doesNotMatch(clientEmail.html, new RegExp(savedLead.estimate_formatted.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.doesNotMatch(clientEmail.text, new RegExp(savedLead.estimate_formatted.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+
+    assert.equal(adminEmail.to, 'isaiah@3dscanmetrics.co.za');
+    assert.match(adminEmail.subject, /^\[Manual Review · Personal Email\] New lead: Sandton Office As-Built \(/);
+    assert.match(adminEmail.html, /MetricsCRM · Manual Review Required/);
+    assert.match(adminEmail.html, /WITHHELD/);
+    assert.ok(adminEmail.html.includes(savedLead.estimate_formatted));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('POST /api/quote flags spy submission, saves as closed, sends NO client email, and alerts Isaiah', async () => {
+  const db = createMockDb();
+  const env = {
+    DB: db,
+    EDIT_TOKEN_SECRET: 'test-secret-flagged-222',
+    RESEND_API_KEY: 're_test_key',
+    LEAD_NOTIFY_EMAIL: 'isaiah@3dscanmetrics.co.za',
+  };
+
+  const sentEmails = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    sentEmails.push(JSON.parse(init.body));
+    return { ok: true, json: async () => ({ id: `email-${sentEmails.length}` }) };
+  };
+
+  try {
+    const ctx = createCtx();
+    const res = await handleQuote(
+      new Request('https://www.3dscanmetrics.co.za/api/quote', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '198.51.100.141',
+        },
+        body: JSON.stringify({
+          email: 'modeller_spawns_09@icloud.com',
+          phone: '0821234567',
+          contact: 'Jane Doe',
+          company: 'Ta dah',
+          project: 'Estimate calculation',
+          location: 'Johannesburg',
+          area: '1500',
+          complexity: 'Industrial Facility / Plant',
+          deliverables: ['raw', 'bim'],
+          formElapsedMs: 28000,
+        }),
+      }),
+      env,
+      ctx
+    );
+
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.success, true);
+    assert.equal(data.mode, 'manual_review');
+    assert.ok(data.leadId);
+    assert.equal(data.estimate, undefined);
+    assert.equal(data.low, undefined);
+    assert.equal(data.mid, undefined);
+    assert.equal(data.high, undefined);
+    await ctx.flush();
+
+    // Saved in D1 with status='closed' so it never clutters active pipeline or allows edits
+    const savedLead = db.leads.get(data.leadId);
+    assert.ok(savedLead);
+    assert.equal(savedLead.status, 'closed');
+    const storedPayload = JSON.parse(savedLead.payload_json);
+    assert.equal(storedPayload._verification.tier, 'flagged');
+    assert.ok(storedPayload._verification.reasons.length >= 4);
+
+    // ONLY 1 email sent — to Isaiah, ZERO to the submitter
+    assert.equal(sentEmails.length, 1);
+    const [adminEmail] = sentEmails;
+    assert.equal(adminEmail.to, 'isaiah@3dscanmetrics.co.za');
+    assert.match(adminEmail.subject, /^\[FLAGGED · Pricing Withheld\] Estimate calculation \(/);
+    assert.match(adminEmail.html, /MetricsCRM · Flagged Submission/);
+    assert.match(adminEmail.html, /No automated estimate email or edit link was sent/);
+    assert.ok(adminEmail.html.includes(savedLead.estimate_formatted));
+
+    // Even with a minted token, GET on a closed lead returns 409 without leaking estimate
+    const token = await createEditToken(env, data.leadId);
+    const getRes = await handleQuote(
+      new Request(
+        `https://www.3dscanmetrics.co.za/api/quote?id=${encodeURIComponent(data.leadId)}&token=${encodeURIComponent(token)}`,
+        { method: 'GET' }
+      ),
+      env,
+      createCtx()
+    );
+    assert.equal(getRes.status, 409);
+    const getBody = await getRes.json();
+    assert.equal(getBody.locked, true);
+    assert.equal(getBody.status, 'closed');
+    assert.equal(getBody.estimate, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('POST /api/quote silently tarpits botTrapped submissions (honeypot or < 6s) with zero DB lead rows and zero emails', async () => {
+  const db = createMockDb();
+  const env = {
+    DB: db,
+    RESEND_API_KEY: 're_test_key',
+    LEAD_NOTIFY_EMAIL: 'isaiah@3dscanmetrics.co.za',
+  };
+
+  const sentEmails = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    sentEmails.push(JSON.parse(init.body));
+    return { ok: true, json: async () => ({ id: `email-${sentEmails.length}` }) };
+  };
+
+  try {
+    // 1. Honeypot filled
+    const hpRes = await handleQuote(
+      new Request('https://www.3dscanmetrics.co.za/api/quote', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '198.51.100.142',
+        },
+        body: JSON.stringify({
+          email: 'admin@mc-architects.co.za',
+          contact: 'Clinton',
+          company: 'McLellan Architects',
+          project: 'Warehouse Survey',
+          area: '1000',
+          hp_website: 'https://bot-filled.invalid',
+          formElapsedMs: 20000,
+        }),
+      }),
+      env,
+      createCtx()
+    );
+    assert.equal(hpRes.status, 200);
+    const hpData = await hpRes.json();
+    assert.deepEqual(hpData, { success: true, mode: 'manual_review' });
+
+    // 2. Submitted faster than 6s
+    const fastRes = await handleQuote(
+      new Request('https://www.3dscanmetrics.co.za/api/quote', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '198.51.100.143',
+        },
+        body: JSON.stringify({
+          email: 'admin@mc-architects.co.za',
+          contact: 'Clinton',
+          company: 'McLellan Architects',
+          project: 'Warehouse Survey',
+          area: '1000',
+          formElapsedMs: 1800,
+        }),
+      }),
+      env,
+      createCtx()
+    );
+    assert.equal(fastRes.status, 200);
+    const fastData = await fastRes.json();
+    assert.deepEqual(fastData, { success: true, mode: 'manual_review' });
+
+    assert.equal(db.leads.size, 0, 'Bot submissions must not insert rows into leads');
+    assert.equal(sentEmails.length, 0, 'Bot submissions must not send any emails');
+    assert.equal(
+      db.logs.filter((l) => l.action_type === 'QUOTE_SUBMIT' && l.status === 'bot_trapped').length,
+      2,
+      'Bot hits should still count toward IP rate-limit logs'
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('POST /api/quote enforces D1 persistent rate limit (3 per IP per 24h) and gracefully falls back if ai_automation_logs fails', async () => {
+  const db = createMockDb();
+  const env = { DB: db };
+  const ip = '198.51.100.150';
+
+  for (let i = 1; i <= 3; i += 1) {
+    const res = await handleQuote(
+      new Request('https://www.3dscanmetrics.co.za/api/quote', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': ip,
+        },
+        body: JSON.stringify({
+          email: 'ops@industrial-co.co.za',
+          project: `Factory Phase ${i}`,
+          area: '800',
+        }),
+      }),
+      env,
+      createCtx()
+    );
+    assert.equal(res.status, 200, `Expected submission ${i} to succeed`);
+  }
+
+  // 4th submission from the same IP within 24h must be rejected with 429
+  const blockedRes = await handleQuote(
+    new Request('https://www.3dscanmetrics.co.za/api/quote', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': ip,
+      },
+      body: JSON.stringify({
+        email: 'ops@industrial-co.co.za',
+        project: 'Factory Phase 4',
+        area: '800',
+      }),
+    }),
+    env,
+    createCtx()
+  );
+  assert.equal(blockedRes.status, 429);
+  const blockedData = await blockedRes.json();
+  assert.equal(blockedData.success, false);
+
+  // Fallback when ai_automation_logs table throws an error
+  const fallbackDb = createMockDb([], { failLogsTable: true });
+  const fallbackRes = await handleQuote(
+    new Request('https://www.3dscanmetrics.co.za/api/quote', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '198.51.100.151',
+      },
+      body: JSON.stringify({
+        email: 'ops@industrial-co.co.za',
+        project: 'Resilience Fallback Check',
+        area: '600',
+      }),
+    }),
+    { DB: fallbackDb },
+    createCtx()
+  );
+  assert.equal(fallbackRes.status, 200);
+});
+
+test('PUT /api/quote enforces max 3 self-service edits per lead (429) and rejects downgrade to personal or flagged payloads (400)', async () => {
+  const db = createMockDb();
+  const env = {
+    DB: db,
+    EDIT_TOKEN_SECRET: 'test-secret-edit-throttle-333',
+  };
+
+  // Create initial instant lead
+  const postRes = await handleQuote(
+    new Request('https://www.3dscanmetrics.co.za/api/quote', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '198.51.100.160',
+      },
+      body: JSON.stringify({
+        email: 'engineer@plant-ops.co.za',
+        contact: 'Naledi',
+        company: 'Plant Ops SA',
+        project: 'Kempton Park Substation',
+        area: '1000',
+      }),
+    }),
+    env,
+    createCtx()
+  );
+  assert.equal(postRes.status, 200);
+  const { leadId } = await postRes.json();
+  const token = await createEditToken(env, leadId);
+
+  // Reject flagged swap (e.g. Jane Doe / burner email) -> 400
+  const flaggedPut = await handleQuote(
+    new Request('https://www.3dscanmetrics.co.za/api/quote', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '198.51.100.161',
+      },
+      body: JSON.stringify({
+        leadId,
+        token,
+        email: 'modeller_spawns_09@icloud.com',
+        contact: 'Jane Doe',
+        company: 'Ta dah',
+        project: 'Kempton Park Substation',
+        area: '2000',
+      }),
+    }),
+    env,
+    createCtx()
+  );
+  assert.equal(flaggedPut.status, 400);
+  const flaggedPutData = await flaggedPut.json();
+  assert.equal(flaggedPutData.success, false);
+  assert.equal(flaggedPutData.estimate, undefined);
+
+  // Reject switch to personal email -> 400
+  const personalPut = await handleQuote(
+    new Request('https://www.3dscanmetrics.co.za/api/quote', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '198.51.100.162',
+      },
+      body: JSON.stringify({
+        leadId,
+        token,
+        email: 'naledi@gmail.com',
+        contact: 'Naledi',
+        company: 'Plant Ops SA',
+        project: 'Kempton Park Substation',
+        area: '2000',
+      }),
+    }),
+    env,
+    createCtx()
+  );
+  assert.equal(personalPut.status, 400);
+  const personalPutData = await personalPut.json();
+  assert.match(personalPutData.error, /business email address/i);
+
+  // 3 legitimate edits succeed
+  for (let i = 1; i <= 3; i += 1) {
+    const putRes = await handleQuote(
+      new Request('https://www.3dscanmetrics.co.za/api/quote', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': `198.51.100.${163 + i}`,
+        },
+        body: JSON.stringify({
+          leadId,
+          token,
+          email: 'engineer@plant-ops.co.za',
+          contact: 'Naledi',
+          company: 'Plant Ops SA',
+          project: `Kempton Park Substation Rev ${i}`,
+          area: String(1000 + i * 250),
+        }),
+      }),
+      env,
+      createCtx()
+    );
+    assert.equal(putRes.status, 200, `Expected edit ${i} to succeed`);
+  }
+
+  // 4th edit is blocked with 429
+  const fourthPut = await handleQuote(
+    new Request('https://www.3dscanmetrics.co.za/api/quote', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '198.51.100.170',
+      },
+      body: JSON.stringify({
+        leadId,
+        token,
+        email: 'engineer@plant-ops.co.za',
+        contact: 'Naledi',
+        company: 'Plant Ops SA',
+        project: 'Kempton Park Substation Rev 4',
+        area: '3000',
+      }),
+    }),
+    env,
+    createCtx()
+  );
+  assert.equal(fourthPut.status, 429);
+  const fourthData = await fourthPut.json();
+  assert.match(fourthData.error, /Maximum self-service edits reached/i);
 });

@@ -3,19 +3,26 @@ import {
   sendResendEmail,
   clientEstimateHtml,
   clientEstimateText,
+  clientManualReviewHtml,
+  clientManualReviewText,
   leadNotifyHtml,
   leadNotifyText,
   computeLeadChanges,
   parseSafeEmail,
 } from './email.js';
 import { buildEditUrl, verifyEditToken } from './token.js';
+import { evaluateLeadSubmission, sha256Hex } from './leadGuard.js';
 
 const ENGINEER_EMAIL = 'isaiah@3dscanmetrics.co.za';
 const DEFAULT_FROM_EMAIL = '3D Scan Metrics <estimates@3dscanmetrics.co.za>';
+const MAX_SUBMITS_PER_IP_24H = 3;
+const MAX_EDITS_PER_LEAD = 3;
 const INVALID_TOKEN_ERROR =
   'This edit link is invalid or has expired. Please reply to isaiah@3dscanmetrics.co.za to request changes.';
 const LOCKED_LEAD_ERROR =
   'An engineer is already reviewing your project or preparing a formal quote. Please reply to isaiah@3dscanmetrics.co.za for any scope changes.';
+const MAX_EDITS_ERROR =
+  'Maximum self-service edits reached for this estimate. Please reply to isaiah@3dscanmetrics.co.za for further changes.';
 
 const EDITABLE_PAYLOAD_KEYS = [
   'email',
@@ -87,17 +94,17 @@ async function handleGetQuote(request, env) {
     }
 
     if (lead.status !== 'new') {
-      return json(
-        {
-          success: false,
-          locked: true,
-          status: lead.status,
-          project: lead.project,
-          estimate: lead.estimate_formatted,
-          error: LOCKED_LEAD_ERROR,
-        },
-        409
-      );
+      const lockedPayload = {
+        success: false,
+        locked: true,
+        status: lead.status,
+        project: lead.project,
+        error: LOCKED_LEAD_ERROR,
+      };
+      if (lead.status !== 'closed') {
+        lockedPayload.estimate = lead.estimate_formatted;
+      }
+      return json(lockedPayload, 409);
     }
 
     const parsed = safeParseJsonObject(lead.payload_json);
@@ -116,8 +123,16 @@ async function handleGetQuote(request, env) {
 
 async function handlePostQuote(request, env, ctx) {
   const ip = getClientIp(request);
-  if (!allowQuote(ip)) {
-    return json({ success: false, error: 'Too many requests. Please try again later.' }, 429);
+  const rateCheck = await checkD1SubmitRateLimit(env, ip);
+  if (!rateCheck.allowed) {
+    return json(
+      {
+        success: false,
+        error:
+          'Too many estimate requests from your network today. Please try again tomorrow or email isaiah@3dscanmetrics.co.za directly.',
+      },
+      429
+    );
   }
 
   let body;
@@ -141,9 +156,31 @@ async function handlePostQuote(request, env, ctx) {
   }
 
   const phone = String(body.phone || '').trim();
+  const contactVal =
+    body.contact_name || body.contact ? String(body.contact_name || body.contact).trim() : '';
   const area = parseFloat(body.area) || 0;
   const complexity = String(body.complexity || 'Commercial/Retail/Residential');
   const deliverables = Array.isArray(body.deliverables) ? body.deliverables.map(String) : [];
+
+  const verification = evaluateLeadSubmission({
+    email,
+    phone,
+    contact: contactVal,
+    company: body.company,
+    project,
+    location: body.location || body.site_location,
+    websiteHoneypot: body.hp_website,
+    formElapsedMs: body.formElapsedMs,
+  });
+
+  // Layer 1 silent tarpit: bots get a generic 200 without DB writes or emails
+  if (verification.botTrapped) {
+    await recordD1SubmitHit(env, rateCheck.ipHash, 'bot_trapped');
+    return json({
+      success: true,
+      mode: 'manual_review',
+    });
+  }
 
   try {
     const pricing = await loadPricing(env.DB);
@@ -159,20 +196,23 @@ async function handlePostQuote(request, env, ctx) {
       areaBucket: body.areaBucket || (body.areaUnknown ? area : undefined),
     });
     const leadId = crypto.randomUUID();
+    const { hp_website: _hp, formElapsedMs: _elapsed, ...cleanBody } = body;
     const payload = {
-      ...body,
+      ...cleanBody,
       publicEstimate: estimate.formatted,
       publicLow: estimate.low,
       publicMid: estimate.mid,
       publicHigh: estimate.high,
+      _verification: verification,
     };
+    const leadStatus = verification.tier === 'flagged' ? 'closed' : 'new';
 
     await env.DB.prepare(
       `INSERT INTO leads (
         id, email, phone, project, company, contact_name, site_location,
         area, complexity, deliverables_json, payload_json,
         estimate_zar, estimate_formatted, estimate_low, estimate_high, field_days, process_days, status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new')`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
       .bind(
         leadId,
@@ -180,7 +220,7 @@ async function handlePostQuote(request, env, ctx) {
         phone || null,
         project,
         body.company ? String(body.company) : null,
-        body.contact_name || body.contact ? String(body.contact_name || body.contact) : null,
+        contactVal || null,
         body.location || body.site_location ? String(body.location || body.site_location) : null,
         estimate.area,
         complexity,
@@ -191,37 +231,63 @@ async function handlePostQuote(request, env, ctx) {
         estimate.low,
         estimate.high,
         estimate.fieldDays,
-        estimate.processDays
+        estimate.processDays,
+        leadStatus
       )
       .run();
+
+    await recordD1SubmitHit(env, rateCheck.ipHash, verification.tier);
 
     const apiKey = env.RESEND_API_KEY;
     if (apiKey) {
       const from = resolveFromEmail(env.FROM_EMAIL);
       const subjectProject = sanitizeSubjectPart(project, 140);
       const subjectEstimate = sanitizeSubjectPart(estimate.formatted, 80);
+
       const emailJob = (async () => {
-        const editUrl = await buildEditUrl(env, leadId);
-        const clientArgs = {
-          project,
-          area: estimate.area,
-          complexity,
-          estimate: estimate.formatted,
-          payload,
-          company: body.company,
-          email,
-          phone,
-          editUrl,
-        };
-        await sendResendEmail({
-          apiKey,
-          from,
-          to: email,
-          replyTo: ENGINEER_EMAIL,
-          subject: `Indicative Scoping Estimate - ${subjectProject}`,
-          html: clientEstimateHtml(clientArgs),
-          text: clientEstimateText(clientArgs),
-        });
+        if (verification.tier === 'instant') {
+          const editUrl = await buildEditUrl(env, leadId);
+          const clientArgs = {
+            project,
+            area: estimate.area,
+            complexity,
+            estimate: estimate.formatted,
+            payload,
+            company: body.company,
+            email,
+            phone,
+            editUrl,
+          };
+          await sendResendEmail({
+            apiKey,
+            from,
+            to: email,
+            replyTo: ENGINEER_EMAIL,
+            subject: `Indicative Scoping Estimate - ${subjectProject}`,
+            html: clientEstimateHtml(clientArgs),
+            text: clientEstimateText(clientArgs),
+          });
+        } else if (verification.tier === 'manual_review') {
+          const manualClientArgs = {
+            project,
+            area: estimate.area,
+            complexity,
+            payload,
+            company: body.company,
+            email,
+            phone,
+          };
+          await sendResendEmail({
+            apiKey,
+            from,
+            to: email,
+            replyTo: ENGINEER_EMAIL,
+            subject: `Scoping Request Received - ${subjectProject}`,
+            html: clientManualReviewHtml(manualClientArgs),
+            text: clientManualReviewText(manualClientArgs),
+          });
+        }
+        // Note: verification.tier === 'flagged' intentionally sends NO email to the submitter.
 
         if (env.LEAD_NOTIFY_EMAIL) {
           const leadNotifyArgs = {
@@ -232,13 +298,20 @@ async function handlePostQuote(request, env, ctx) {
             company: body.company,
             estimate: estimate.formatted,
             payload,
+            verification,
           };
+          let adminSubject = `New lead: ${subjectProject} (${subjectEstimate})`;
+          if (verification.tier === 'flagged') {
+            adminSubject = `[FLAGGED · Pricing Withheld] ${subjectProject} (${subjectEstimate})`;
+          } else if (verification.tier === 'manual_review') {
+            adminSubject = `[Manual Review · Personal Email] New lead: ${subjectProject} (${subjectEstimate})`;
+          }
           await sendResendEmail({
             apiKey,
             from,
             to: env.LEAD_NOTIFY_EMAIL,
             replyTo: email,
-            subject: `New lead: ${subjectProject} (${subjectEstimate})`,
+            subject: adminSubject,
             html: leadNotifyHtml(leadNotifyArgs),
             text: leadNotifyText(leadNotifyArgs),
           });
@@ -254,8 +327,17 @@ async function handlePostQuote(request, env, ctx) {
       console.log('[quote] Skipping email (no RESEND_API_KEY)');
     }
 
+    if (verification.tier !== 'instant') {
+      return json({
+        success: true,
+        mode: 'manual_review',
+        leadId,
+      });
+    }
+
     return json({
       success: true,
+      mode: 'instant',
       estimate: estimate.formatted,
       low: estimate.low,
       mid: estimate.mid,
@@ -286,8 +368,8 @@ async function handlePutQuote(request, env, ctx) {
 
   const leadId = String(body.leadId || '').trim();
   const token = String(body.token || '').trim();
-  const verification = await verifyEditToken(env, leadId, token);
-  if (!verification.valid) {
+  const tokenCheck = await verifyEditToken(env, leadId, token);
+  if (!tokenCheck.valid) {
     return json({ success: false, error: INVALID_TOKEN_ERROR }, 401);
   }
 
@@ -302,6 +384,38 @@ async function handlePutQuote(request, env, ctx) {
   }
 
   const phone = String(body.phone || '').trim();
+  const contactCheckVal =
+    body.contact_name || body.contact ? String(body.contact_name || body.contact).trim() : '';
+  const editVerification = evaluateLeadSubmission({
+    email,
+    phone,
+    contact: contactCheckVal,
+    company: body.company,
+    project,
+    location: body.location || body.site_location,
+    websiteHoneypot: body.hp_website,
+  });
+
+  if (editVerification.tier === 'flagged') {
+    return json(
+      {
+        success: false,
+        error: 'Please provide valid business contact and project details.',
+      },
+      400
+    );
+  }
+  if (editVerification.tier === 'manual_review') {
+    return json(
+      {
+        success: false,
+        error:
+          'Please keep a valid business email address to update your instant estimate, or reply to isaiah@3dscanmetrics.co.za.',
+      },
+      400
+    );
+  }
+
   const area = parseFloat(body.area) || 0;
   const complexity = String(body.complexity || 'Commercial/Retail/Residential');
   const deliverables = Array.isArray(body.deliverables) ? body.deliverables.map(String) : [];
@@ -312,17 +426,22 @@ async function handlePutQuote(request, env, ctx) {
       return json({ success: false, error: 'Quote request not found.' }, 404);
     }
     if (existing.status !== 'new') {
-      return json(
-        {
-          success: false,
-          locked: true,
-          status: existing.status,
-          project: existing.project,
-          estimate: existing.estimate_formatted,
-          error: LOCKED_LEAD_ERROR,
-        },
-        409
-      );
+      const lockedPayload = {
+        success: false,
+        locked: true,
+        status: existing.status,
+        project: existing.project,
+        error: LOCKED_LEAD_ERROR,
+      };
+      if (existing.status !== 'closed') {
+        lockedPayload.estimate = existing.estimate_formatted;
+      }
+      return json(lockedPayload, 409);
+    }
+
+    const canEdit = await checkD1EditLimit(env, leadId);
+    if (!canEdit) {
+      return json({ success: false, error: MAX_EDITS_ERROR }, 429);
     }
 
     const pricing = await loadPricing(env.DB);
@@ -419,6 +538,12 @@ async function handlePutQuote(request, env, ctx) {
         409
       );
     }
+
+    await recordD1EditHit(env, leadId, {
+      previousEstimate: existing.estimate_formatted,
+      estimate: estimate.formatted,
+      changedFields: changes.length,
+    });
 
     const apiKey = env.RESEND_API_KEY;
     if (apiKey) {
@@ -609,4 +734,81 @@ function allowQuote(ip) {
   entry.count += 1;
   quoteHits.set(ip, entry);
   return true;
+}
+
+async function checkD1SubmitRateLimit(env, ip) {
+  const ipHash = await sha256Hex(ip || 'unknown');
+  if (env?.DB && typeof env.DB.prepare === 'function') {
+    try {
+      const row = await env.DB.prepare(
+        `SELECT COUNT(*) AS cnt FROM ai_automation_logs
+         WHERE entity_type = 'quote_ip' AND entity_id = ? AND action_type = 'QUOTE_SUBMIT'
+           AND created_at >= datetime('now', '-1 day')`
+      )
+        .bind(ipHash)
+        .first();
+      const cnt = row?.cnt != null ? Number(row.cnt) : NaN;
+      if (Number.isFinite(cnt)) {
+        return {
+          allowed: cnt < MAX_SUBMITS_PER_IP_24H,
+          ipHash,
+          source: 'd1',
+        };
+      }
+    } catch (err) {
+      console.warn('[quote] D1 rate-limit query fallback to memory:', err?.message || err);
+    }
+  }
+  return {
+    allowed: allowQuote(ip),
+    ipHash,
+    source: 'memory',
+  };
+}
+
+async function recordD1SubmitHit(env, ipHash, tier) {
+  if (!env?.DB || typeof env.DB.prepare !== 'function' || !ipHash) return;
+  try {
+    await env.DB.prepare(
+      `INSERT INTO ai_automation_logs (id, entity_type, entity_id, action_type, status, result_json)
+       VALUES (?, 'quote_ip', ?, 'QUOTE_SUBMIT', ?, ?)`
+    )
+      .bind(crypto.randomUUID(), ipHash, String(tier || 'instant'), JSON.stringify({ tier }))
+      .run();
+  } catch (err) {
+    console.warn('[quote] D1 submit hit log skipped:', err?.message || err);
+  }
+}
+
+async function checkD1EditLimit(env, leadId) {
+  if (!env?.DB || typeof env.DB.prepare !== 'function' || !leadId) return true;
+  try {
+    const row = await env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM ai_automation_logs
+       WHERE entity_type = 'lead' AND entity_id = ? AND action_type = 'CLIENT_EDIT'`
+    )
+      .bind(leadId)
+      .first();
+    const cnt = row?.cnt != null ? Number(row.cnt) : NaN;
+    if (Number.isFinite(cnt)) {
+      return cnt < MAX_EDITS_PER_LEAD;
+    }
+  } catch (err) {
+    console.warn('[quote] D1 edit limit check skipped:', err?.message || err);
+  }
+  return true;
+}
+
+async function recordD1EditHit(env, leadId, meta) {
+  if (!env?.DB || typeof env.DB.prepare !== 'function' || !leadId) return;
+  try {
+    await env.DB.prepare(
+      `INSERT INTO ai_automation_logs (id, entity_type, entity_id, action_type, status, result_json)
+       VALUES (?, 'lead', ?, 'CLIENT_EDIT', 'COMPLETED', ?)`
+    )
+      .bind(crypto.randomUUID(), leadId, JSON.stringify(meta || {}))
+      .run();
+  } catch (err) {
+    console.warn('[quote] D1 edit hit log skipped:', err?.message || err);
+  }
 }

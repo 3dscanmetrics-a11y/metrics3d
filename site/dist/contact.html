@@ -18,7 +18,7 @@
     <link rel="canonical" href="https://www.3dscanmetrics.co.za/contact">
     <link rel="alternate" hreflang="en-ZA" href="https://www.3dscanmetrics.co.za/contact">
     <link rel="alternate" hreflang="x-default" href="https://www.3dscanmetrics.co.za/contact">
-    <link rel="stylesheet" href="/styles.css?v=20261210a">
+    <link rel="stylesheet" href="/styles.css?v=20261216a">
     <script src="https://unpkg.com/@phosphor-icons/web" defer></script>
     <script type="application/ld+json">
     {
@@ -316,12 +316,12 @@
                             <p style="font-size: 0.9rem; color: var(--text-muted); margin-bottom: 20px;">Please provide your contact details to receive your automated scoping estimate.</p>
                             <div class="calc-field-row">
                                 <label for="q-company">Company Name <span class="req-star">*</span></label>
-                                <input type="text" id="q-company" placeholder="e.g. Acme Architects" required>
+                                <input type="text" id="q-company" placeholder="e.g. Apex Engineering (Pty) Ltd" required>
                                 <span class="field-error-msg" id="err-q-company" style="display:none;"></span>
                             </div>
                             <div class="calc-field-row">
                                 <label for="q-contact">Primary Contact Person <span class="req-star">*</span></label>
-                                <input type="text" id="q-contact" placeholder="e.g. Jane Doe" required>
+                                <input type="text" id="q-contact" placeholder="e.g. Thabo Mokoena" required>
                                 <span class="field-error-msg" id="err-q-contact" style="display:none;"></span>
                             </div>
                             <div class="calc-field-row">
@@ -330,9 +330,10 @@
                                 <span class="field-error-msg" id="err-q-phone" style="display:none;"></span>
                             </div>
                             <div class="calc-field-row">
-                                <label for="q-email">Email Address <span class="req-star">*</span></label>
-                                <input type="email" id="q-email" placeholder="your@email.com" required>
+                                <label for="q-email">Work Email Address <span class="req-star">*</span></label>
+                                <input type="email" id="q-email" placeholder="e.g. name@company.co.za" aria-describedby="q-email-hint" required>
                                 <span class="field-error-msg" id="err-q-email" style="display:none;"></span>
+                                <p id="q-email-hint" class="calc-field-hint">Use your company email for instant automated pricing. Personal emails (e.g. Gmail) are routed for manual engineer review.</p>
                             </div>
                             <div class="calc-field-row">
                                 <label for="q-project">Project Name/Reference <span style="font-size: 0.8rem; color: var(--text-muted); font-weight: normal;">(Optional)</span></label>
@@ -343,6 +344,10 @@
                                 <label for="q-location">Site Location (Address/Coordinates) <span style="font-size: 0.8rem; color: var(--text-muted); font-weight: normal;">(Optional)</span></label>
                                 <input type="text" id="q-location" placeholder="Site address for travel budgeting">
                                 <span class="field-error-msg" id="err-q-location" style="display:none;"></span>
+                            </div>
+                            <div class="hp-field" aria-hidden="true">
+                                <label for="q-hp-fax-ext">Leave this field blank</label>
+                                <input type="text" id="q-hp-fax-ext" name="b_fax_ext_confirm" tabindex="-1" autocomplete="nope" data-lpignore="true" data-1p-ignore="true" data-bwignore="true">
                             </div>
                         </div>
                     </form>
@@ -464,7 +469,7 @@
             </div>
         </div>
     </footer>
-    <script src="/script.js?v=20261210b" defer></script>
+    <script src="/script.js?v=20261216a" defer></script>
 
     <!-- LinkedIn Insight Tag -->
     <script type="text/javascript">

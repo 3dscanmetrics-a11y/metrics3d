@@ -117,6 +117,7 @@
     // --- Advanced Calculator Logic ---
     const calcGrid = document.querySelector('.calc-grid');
     if (calcGrid) {
+        const calcInitTimestamp = Date.now();
         const fmt = n => 'R ' + Math.round(n).toLocaleString('en-ZA');
         const editState = {
             active: false,
@@ -126,6 +127,7 @@
             justSaved: false
         };
         let freshSubmitted = false;
+        let freshSubmittedMode = '';
 
         // Deliverables
         const deliverables = [
@@ -304,7 +306,9 @@
                         nextBtn.textContent = editState.justSaved ? 'Updated — Sent to Inbox' : 'Save & Update Estimate';
                         nextBtn.disabled = editState.justSaved;
                     } else {
-                        nextBtn.textContent = freshSubmitted ? 'Sent to Inbox' : 'Get Instant Estimate';
+                        nextBtn.textContent = freshSubmitted
+                            ? (freshSubmittedMode === 'manual_review' ? 'Submitted for Review' : 'Sent to Inbox')
+                            : 'Get Instant Estimate';
                         nextBtn.disabled = freshSubmitted;
                     }
                 } else {
@@ -339,7 +343,12 @@
                             ? `Estimate Updated! Check your inbox for your revised scoping breakdown (${editState.previousEstimate}).`
                             : 'Estimate Updated! Check your inbox for your revised scoping breakdown.';
                         totalDisplay.style.color = '#047857';
-                    } else if (!freshSubmitted) {
+                    } else if (freshSubmitted) {
+                        totalDisplay.textContent = freshSubmittedMode === 'manual_review'
+                            ? 'Request Received! Your scoping details have been sent to our lead engineer for manual review.'
+                            : 'Estimate Sent! Please check your email inbox for your detailed scoping breakdown.';
+                        totalDisplay.style.color = '#047857';
+                    } else {
                         totalDisplay.textContent = editState.active ? "Ready to save your updated scope" : "Your estimation is ready";
                     }
                 }
@@ -507,6 +516,7 @@
                 editState.previousEstimate = '';
                 editState.justSaved = false;
                 freshSubmitted = false;
+                freshSubmittedMode = '';
                 removeEditBanner();
                 updateWizardUI();
             });
@@ -556,6 +566,43 @@
                 });
             }
         });
+
+        const PERSONAL_EMAIL_DOMAINS = new Set([
+            'gmail.com', 'googlemail.com', 'icloud.com', 'me.com', 'mac.com',
+            'yahoo.com', 'yahoo.co.za', 'yahoo.co.uk', 'ymail.com', 'rocketmail.com',
+            'outlook.com', 'outlook.co.za', 'hotmail.com', 'hotmail.co.za', 'hotmail.co.uk',
+            'live.com', 'live.co.za', 'msn.com', 'aol.com',
+            'proton.me', 'protonmail.com', 'pm.me',
+            'gmx.com', 'gmx.net', 'mail.com', 'zoho.com',
+            'webmail.co.za', 'mweb.co.za', 'telkomsa.net', 'vodamail.co.za',
+            'absamail.co.za', 'polka.co.za', 'lantic.net', 'iafrica.com',
+            'yebo.co.za', 'iburst.co.za', 'tiscali.co.za', 'isat.co.za'
+        ]);
+        const emailHintEl = document.getElementById('q-email-hint');
+        const defaultEmailHintText = emailHintEl
+            ? emailHintEl.textContent.trim()
+            : 'Use your company email for instant automated pricing. Personal emails (e.g. Gmail) are routed for manual engineer review.';
+
+        function updateEmailDomainHint() {
+            const emailInput = document.getElementById('q-email');
+            if (!emailInput || !emailHintEl) return;
+            const raw = emailInput.value.trim().toLowerCase();
+            const atIdx = raw.lastIndexOf('@');
+            const domain = atIdx !== -1 ? raw.slice(atIdx + 1).trim() : '';
+            if (domain && PERSONAL_EMAIL_DOMAINS.has(domain)) {
+                emailHintEl.textContent = 'Personal email detected — instant automated pricing requires a company email. You can still submit for manual engineer review.';
+                emailHintEl.classList.add('calc-field-hint--notice');
+            } else {
+                emailHintEl.textContent = defaultEmailHintText;
+                emailHintEl.classList.remove('calc-field-hint--notice');
+            }
+        }
+
+        const qEmailEl = document.getElementById('q-email');
+        if (qEmailEl) {
+            qEmailEl.addEventListener('input', updateEmailDomainHint);
+            qEmailEl.addEventListener('blur', updateEmailDomainHint);
+        }
 
         function validateStep(step, options = {}) {
             const shouldFocus = options.focus !== false;
@@ -738,7 +785,11 @@
                     try {
                         const requestBody = isEditSubmission
                             ? { leadId: editState.leadId, token: editState.token, ...payload }
-                            : payload;
+                            : {
+                                ...payload,
+                                hp_website: document.getElementById('q-hp-fax-ext')?.value || '',
+                                formElapsedMs: Math.max(0, Date.now() - calcInitTimestamp)
+                            };
 
                         const res = await fetch('/api/quote', {
                             method: isEditSubmission ? 'PUT' : 'POST',
@@ -825,22 +876,42 @@
                             nextBtn.disabled = true;
                         } else {
                             freshSubmitted = true;
+                            const isManualReview = result.mode === 'manual_review';
+                            freshSubmittedMode = isManualReview ? 'manual_review' : 'instant';
 
-                            trackEvent('generate_lead', {
-                                currency: 'ZAR',
-                                value: Number(result.mid) || 0,
-                                lead_type: 'instant_estimate',
-                                complexity: payload.complexity,
-                                deliverables: (payload.deliverables || []).join(','),
-                                area_unknown: Boolean(payload.areaUnknown),
-                                is_revision: false
-                            });
+                            if (isManualReview) {
+                                trackEvent('generate_lead', {
+                                    currency: 'ZAR',
+                                    value: 0,
+                                    lead_type: 'manual_review',
+                                    complexity: payload.complexity,
+                                    deliverables: (payload.deliverables || []).join(','),
+                                    area_unknown: Boolean(payload.areaUnknown),
+                                    is_revision: false
+                                });
 
-                            if (totalDisplay) {
-                                totalDisplay.textContent = 'Estimate Sent! Please check your email inbox for your detailed scoping breakdown.';
-                                totalDisplay.style.color = '#047857';
+                                if (totalDisplay) {
+                                    totalDisplay.textContent = 'Request Received! Your scoping details have been sent to our lead engineer for manual review.';
+                                    totalDisplay.style.color = '#047857';
+                                }
+                                nextBtn.textContent = 'Submitted for Review';
+                            } else {
+                                trackEvent('generate_lead', {
+                                    currency: 'ZAR',
+                                    value: Number(result.mid) || 0,
+                                    lead_type: 'instant_estimate',
+                                    complexity: payload.complexity,
+                                    deliverables: (payload.deliverables || []).join(','),
+                                    area_unknown: Boolean(payload.areaUnknown),
+                                    is_revision: false
+                                });
+
+                                if (totalDisplay) {
+                                    totalDisplay.textContent = 'Estimate Sent! Please check your email inbox for your detailed scoping breakdown.';
+                                    totalDisplay.style.color = '#047857';
+                                }
+                                nextBtn.textContent = 'Sent to Inbox';
                             }
-                            nextBtn.textContent = 'Sent to Inbox';
                             nextBtn.style.opacity = '1';
                             nextBtn.disabled = true;
                         }
@@ -1029,7 +1100,10 @@
             const contactName = p.contact ?? p.contact_name;
             if (contactName !== undefined && contactName !== null) setInputValue('q-contact', contactName);
             if (p.phone !== undefined && p.phone !== null) setInputValue('q-phone', p.phone);
-            if (p.email !== undefined && p.email !== null) setInputValue('q-email', p.email);
+            if (p.email !== undefined && p.email !== null) {
+                setInputValue('q-email', p.email);
+                updateEmailDomainHint();
+            }
             if (p.project !== undefined && p.project !== null) setInputValue('q-project', p.project);
             if (p.location !== undefined && p.location !== null) setInputValue('q-location', p.location);
 

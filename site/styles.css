@@ -2032,3 +2032,46 @@ input#q-area-unknown {
         transform: none;
     }
 }
+
+/* Anti-Bot Honeypot & Calculator Field Hints */
+.hp-field {
+    position: absolute;
+    left: -9999px;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+}
+
+.calc-field-hint {
+    margin: 6px 0 0;
+    font-size: 0.82rem;
+    line-height: 1.45;
+    color: var(--text-muted);
+    text-align: left;
+    transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, padding 0.2s ease;
+}
+
+.calc-field-hint--notice {
+    margin-top: 8px;
+    padding: 8px 11px;
+    border-radius: 8px;
+    background: #fff7ed;
+    border: 1px solid #fed7aa;
+    color: #9a3412;
+    font-weight: 500;
+}
+
+@media (max-width: 1024px) {
+    .calc-field-hint {
+        font-size: 0.8rem !important;
+        line-height: 1.45;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .calc-field-hint {
+        transition: none;
+    }
+}

@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import {
   clientEstimateHtml,
   clientEstimateText,
+  clientManualReviewHtml,
+  clientManualReviewText,
   leadNotifyHtml,
   leadNotifyText,
   computeLeadChanges,
@@ -658,4 +660,166 @@ test('client estimate emails include on-behalf attribution and Isaiah Mpofu exec
   assert.doesNotMatch(adminHtml, /\+27 82 733 6873/);
   assert.doesNotMatch(adminText, /on behalf of Isaiah Mpofu/);
   assert.doesNotMatch(adminText, /2018\/643721\/07/);
+});
+
+test('clientManualReviewHtml and clientManualReviewText withhold pricing and edit links while rendering full recap and signature', () => {
+  const args = {
+    project: 'Sandton Office As-Built',
+    area: 850,
+    complexity: 'Commercial/Retail/Residential',
+    company: 'TM Renovations',
+    email: 'thabo.mokoena@gmail.com',
+    phone: '+27 82 555 0144',
+    // Even if publicEstimate/estimate somehow exist on payload, they must NEVER leak
+    estimate: 'R 28 000,00 – R 38 000,00',
+    editUrl: 'https://www.3dscanmetrics.co.za/contact?edit=should-never-appear&token=secret',
+    payload: {
+      project: 'Sandton Office As-Built',
+      location: 'Sandton, Gauteng',
+      purpose: 'As-Built Documentation',
+      complexity: 'Commercial/Retail/Residential',
+      area: '850',
+      areaUnknown: false,
+      access: 'Standard business hours only',
+      safety: 'Standard PPE',
+      power: 'Yes',
+      accuracy: 'Standard',
+      deliverables: ['raw', 'cad'],
+      dateMob: '2026-12-20',
+      dateDue: '2027-01-15',
+      publicEstimate: 'R 28 000,00 – R 38 000,00',
+      publicLow: 28000,
+      publicMid: 33000,
+      publicHigh: 38000,
+      _verification: { tier: 'manual_review', emailKind: 'personal' },
+    },
+  };
+
+  const html = clientManualReviewHtml(args);
+  const text = clientManualReviewText(args);
+
+  // Header, brand, on-behalf notice, signature
+  assert.match(html, /Scoping Request Received/);
+  assert.match(html, /Instant Pricing Engine · Engineer Review/);
+  assert.match(html, /Sent via 3D Scan Metrics Instant Estimator/);
+  assert.match(html, /on behalf of Isaiah Mpofu/);
+  assert.match(html, /verified company email domain/i);
+  assert.match(html, /Reply to Our Engineer/);
+  assert.match(html, /href="mailto:isaiah@3dscanmetrics\.co\.za\?/);
+  assert.match(html, /1\.<\/span> Project Scope &amp; Site/);
+  assert.match(html, /4\.<\/span> Target Schedule/);
+  assert.match(html, /2018\/643721\/07/);
+  assert.match(html, />Isaiah Mpofu</);
+
+  // ZERO pricing or edit link leakage
+  assert.doesNotMatch(html, /28\s?000|33\s?000|38\s?000|R\s?28/);
+  assert.doesNotMatch(html, /Edit Your Answers|should-never-appear|contact\?edit=/);
+  assert.doesNotMatch(html, /_verification/);
+
+  assert.match(text, /SCOPING REQUEST RECEIVED/);
+  assert.match(text, /Sent via 3D Scan Metrics Instant Estimator · on behalf of Isaiah Mpofu/);
+  assert.match(text, /Reply to Our Engineer \(isaiah@3dscanmetrics\.co\.za\)/);
+  assert.match(text, /1\. PROJECT SCOPE & SITE/);
+  assert.match(text, /Isaiah Mpofu/);
+  assert.doesNotMatch(text, /28\s?000|33\s?000|38\s?000|R\s?28/);
+  assert.doesNotMatch(text, /Edit Your Answers|should-never-appear|contact\?edit=/);
+});
+
+test('leadNotifyHtml and leadNotifyText render manual_review and flagged verification banners and escape XSS in reasons', () => {
+  const baseLead = {
+    leadId: 'lead-verif-1',
+    email: 'thabo.mokoena@gmail.com',
+    phone: '+27 82 555 0144',
+    project: 'Sandton Office As-Built',
+    company: 'TM Renovations',
+    estimate: 'R 28 000,00 – R 38 000,00',
+    payload: {
+      contact_name: 'Thabo Mokoena',
+      area: '850',
+      deliverables: ['raw', 'cad'],
+      _verification: { tier: 'manual_review', emailKind: 'personal' },
+      hp_website: '',
+      formElapsedMs: 22000,
+    },
+  };
+
+  // Manual review banner
+  const manualHtml = leadNotifyHtml({
+    ...baseLead,
+    verification: {
+      tier: 'manual_review',
+      emailKind: 'personal',
+      reasons: ['Personal email domain — automated pricing withheld for manual engineer review'],
+    },
+  });
+  const manualText = leadNotifyText({
+    ...baseLead,
+    verification: {
+      tier: 'manual_review',
+      emailKind: 'personal',
+      reasons: ['Personal email domain — automated pricing withheld for manual engineer review'],
+    },
+  });
+
+  assert.match(manualHtml, /MetricsCRM · Manual Review Required/);
+  assert.match(manualHtml, /WITHHELD<\/strong> from the client \(personal email domain\)/);
+  assert.match(manualHtml, /R 28 000,00 – R 38 000,00/);
+  assert.doesNotMatch(manualHtml, /Additional Details|formElapsedMs|hp_website|_verification/);
+  assert.match(manualText, /LEAD GUARD ALERT · MANUAL REVIEW REQUIRED/);
+  assert.match(manualText, /R 28 000,00 – R 38 000,00/);
+
+  // Flagged banner with XSS payload in reason
+  const flaggedVerification = {
+    tier: 'flagged',
+    emailKind: 'burner',
+    reasons: [
+      'Apple Hide My Email / burner alias pattern (icloud.com)',
+      'Placeholder contact name ("<script>alert(1)</script>")',
+    ],
+  };
+  const flaggedHtml = leadNotifyHtml({
+    ...baseLead,
+    email: 'modeller_spawns_09@icloud.com',
+    verification: flaggedVerification,
+  });
+  const flaggedText = leadNotifyText({
+    ...baseLead,
+    email: 'modeller_spawns_09@icloud.com',
+    verification: flaggedVerification,
+  });
+
+  assert.match(flaggedHtml, /MetricsCRM · Flagged Submission/);
+  assert.match(flaggedHtml, /No automated estimate email or edit link was sent to the submitter/);
+  assert.match(flaggedHtml, /saved as <strong[^>]*>closed<\/strong>/);
+  assert.match(flaggedHtml, /Apple Hide My Email \/ burner alias pattern/);
+  assert.match(flaggedHtml, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.doesNotMatch(flaggedHtml, /<script>alert\(1\)<\/script>/);
+  // Isaiah still sees the indicative range for context
+  assert.match(flaggedHtml, /R 28 000,00 – R 38 000,00/);
+
+  assert.match(flaggedText, /LEAD GUARD ALERT · FLAGGED SUBMISSION/);
+  assert.match(flaggedText, /Apple Hide My Email \/ burner alias pattern/);
+  assert.match(flaggedText, /R 28 000,00 – R 38 000,00/);
+
+  // Admin Reply by Email mailto draft MUST omit indicative range for manual_review & flagged,
+  // while still including it for instant leads
+  const manualMailto = manualHtml.match(/href="(mailto:thabo\.mokoena@gmail\.com\?[^"]+)"/);
+  assert.ok(manualMailto, 'Expected reply mailto CTA for manual_review lead');
+  const decodedManualMailto = decodeURIComponent(manualMailto[1].replaceAll('&amp;', '&'));
+  assert.doesNotMatch(decodedManualMailto, /indicative range|28\s?000|38\s?000/i);
+
+  const flaggedMailto = flaggedHtml.match(/href="(mailto:modeller_spawns_09@icloud\.com\?[^"]+)"/);
+  assert.ok(flaggedMailto, 'Expected reply mailto CTA for flagged lead');
+  const decodedFlaggedMailto = decodeURIComponent(flaggedMailto[1].replaceAll('&amp;', '&'));
+  assert.doesNotMatch(decodedFlaggedMailto, /indicative range|28\s?000|38\s?000/i);
+
+  const instantHtml = leadNotifyHtml({
+    ...baseLead,
+    email: 'ops@corporate.co.za',
+    verification: { tier: 'instant', emailKind: 'business', reasons: [] },
+  });
+  const instantMailto = instantHtml.match(/href="(mailto:ops@corporate\.co\.za\?[^"]+)"/);
+  assert.ok(instantMailto, 'Expected reply mailto CTA for instant lead');
+  const decodedInstantMailto = decodeURIComponent(instantMailto[1].replaceAll('&amp;', '&'));
+  assert.match(decodedInstantMailto, /indicative range: R 28 000,00 – R 38 000,00/);
 });

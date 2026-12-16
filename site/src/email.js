@@ -74,6 +74,9 @@ const KNOWN_PAYLOAD_KEYS = new Set([
   'publicLow',
   'publicMid',
   'publicHigh',
+  '_verification',
+  'hp_website',
+  'formElapsedMs',
 ]);
 
 export async function sendResendEmail({ apiKey, from, to, subject, html, replyTo, text }) {
@@ -285,6 +288,167 @@ export function clientEstimateText({
   return lines.join('\n');
 }
 
+export function clientManualReviewHtml({
+  project,
+  area,
+  complexity,
+  payload,
+  company,
+  email,
+  phone,
+} = {}) {
+  const model = buildClientManualReviewModel({
+    project,
+    area,
+    complexity,
+    payload,
+    company,
+    email,
+    phone,
+  });
+
+  const safeProject = escapeHtml(model.projectName || 'your project');
+
+  const summaryRows = [
+    summaryRow('Site Size / Area', model.siteAreaText),
+    summaryRow('Complexity', model.complexityText),
+    ...(model.siteLocation ? [summaryRow('Site Location', model.siteLocation)] : []),
+    ...(model.formattedDeliverables.length > 0
+      ? [summaryRow('Deliverables', model.formattedDeliverables.join(', '))]
+      : []),
+  ].join('');
+
+  const actionBarHtml = `
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:18px 0 6px;border-collapse:collapse;">
+        <tr>
+          <td align="left" style="padding:0;">
+            <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="display:inline-table;vertical-align:top;margin:0 0 8px 0;border-collapse:separate;">
+              <tr>
+                <td align="center" bgcolor="${BRAND.ctaRed}" style="background-color:${BRAND.ctaRed};border:1px solid ${BRAND.ctaRed};border-radius:8px;mso-padding-alt:12px 20px;">
+                  <a href="${escapeHtml(model.clientReplyMailto)}" style="display:inline-block;padding:12px 20px;background-color:${BRAND.ctaRed};border:1px solid ${BRAND.ctaRed};border-radius:7px;color:${BRAND.white};font-family:${FONT_STACK};font-size:14px;font-weight:700;line-height:1.2;text-decoration:none;">Reply to Our Engineer</a>
+                </td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+      </table>`;
+
+  const recapHtml = model.hasPayload
+    ? `
+      <p style="margin:26px 0 12px;color:${BRAND.navy};font-family:${FONT_STACK};font-size:15px;font-weight:700;line-height:1.4;">Your submitted questionnaire</p>
+      ${model.recapSections.map((section) => renderSectionTable(section)).join('')}`
+    : '';
+
+  return emailDocument({
+    preheader: escapeHtml(
+      `We received your scoping request for ${model.projectName || 'your project'} — an engineer is reviewing your parameters`
+    ),
+    title: 'Scoping Request Received',
+    eyebrow: 'Instant Pricing Engine · Engineer Review',
+    content: `
+      ${renderClientOnBehalfHtml()}
+      <p style="margin:0 0 14px;color:${BRAND.muted};font-family:${FONT_STACK};font-size:16px;line-height:1.65;">
+        Thank you for submitting your project scoping details for <strong style="color:${BRAND.navy};">${safeProject}</strong>.
+      </p>
+      <p style="margin:0 0 22px;color:${BRAND.muted};font-family:${FONT_STACK};font-size:15px;line-height:1.65;">
+        Instant automated pricing requires a verified company email domain. Our lead engineer will personally review your submitted parameters and follow up with a tailored indicative range, availability, and next steps.
+      </p>
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:separate;background:${BRAND.background};border:1px solid ${BRAND.border};border-left:5px solid ${BRAND.orange};border-radius:10px;">
+        <tr>
+          <td style="padding:22px 24px;">
+            <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;">
+              ${summaryRows}
+              <tr>
+                <td colspan="2" style="padding:18px 0 0;border-top:1px solid ${BRAND.border};">
+                  <p style="margin:0 0 5px;color:${BRAND.orangeText};font-family:${FONT_STACK};font-size:12px;font-weight:700;letter-spacing:1.1px;line-height:1.4;text-transform:uppercase;">Review Status</p>
+                  <p style="margin:0;color:${BRAND.navy};font-family:${FONT_STACK};font-size:20px;font-weight:700;line-height:1.3;">Assigned to Lead Engineer</p>
+                  <p style="margin:6px 0 0;color:${BRAND.muted};font-family:${FONT_STACK};font-size:13px;line-height:1.5;">Have drawings, floor plans, or a company email address to share? Reply directly to accelerate your quote.</p>
+                </td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+      </table>
+      ${actionBarHtml}
+      ${recapHtml}
+      <p style="margin:24px 0 0;color:${BRAND.muted};font-family:${FONT_STACK};font-size:13px;line-height:1.65;">We typically respond within one business day with a tailored indicative range and mobilisation availability.</p>
+      ${renderIsaiahSignatureHtml()}
+    `,
+  });
+}
+
+export function clientManualReviewText({
+  project,
+  area,
+  complexity,
+  payload,
+  company,
+  email,
+  phone,
+} = {}) {
+  const model = buildClientManualReviewModel({
+    project,
+    area,
+    complexity,
+    payload,
+    company,
+    email,
+    phone,
+  });
+
+  const heading = '3D SCAN METRICS — SCOPING REQUEST RECEIVED';
+  const lines = [
+    heading,
+    '='.repeat(heading.length),
+    'Sent via 3D Scan Metrics Instant Estimator · on behalf of Isaiah Mpofu',
+    `Replies go directly to ${ENGINEER_EMAIL}`,
+    '',
+    `Thank you for submitting your project scoping details for ${model.projectName || 'your project'}.`,
+    'Instant automated pricing requires a verified company email domain. Our lead engineer will personally review your submitted parameters and follow up with a tailored indicative range, availability, and next steps.',
+    '',
+    'REQUEST SUMMARY',
+    `Project:          ${model.projectName || '—'}`,
+    `Site Size / Area: ${model.siteAreaText || '—'}`,
+    `Complexity:       ${model.complexityText || '—'}`,
+  ];
+
+  if (model.siteLocation) {
+    lines.push(`Site Location:    ${model.siteLocation}`);
+  }
+  if (model.formattedDeliverables.length > 0) {
+    lines.push(`Deliverables:     ${model.formattedDeliverables.join(', ')}`);
+  }
+  lines.push('Review Status:    Assigned to Lead Engineer');
+
+  lines.push(
+    '',
+    'NEXT STEPS',
+    `Reply to Our Engineer (${ENGINEER_EMAIL}) with any floor plans, drawings, or additional context.`
+  );
+
+  if (model.hasPayload) {
+    lines.push('', 'YOUR SUBMITTED QUESTIONNAIRE', '----------------------------');
+    for (const section of model.recapSections) {
+      lines.push('', `${section.number}. ${section.title.toUpperCase()}`);
+      for (const row of section.rows) {
+        lines.push(`- ${row.label}: ${row.text}`);
+      }
+    }
+  }
+
+  lines.push(
+    '',
+    'We typically respond within one business day with a tailored indicative range and mobilisation availability.',
+    '',
+    renderIsaiahSignatureText(),
+    '',
+    '---',
+    '3D Scan Metrics · South Africa · https://www.3dscanmetrics.co.za'
+  );
+
+  return lines.join('\n');
+}
+
 export function leadNotifyHtml({
   leadId,
   email,
@@ -296,9 +460,22 @@ export function leadNotifyHtml({
   isRevision = false,
   previousEstimate,
   changes,
+  verification,
 } = {}) {
-  const model = buildLeadModel({ leadId, email, phone, project, company, estimate, payload });
   const revision = Boolean(isRevision);
+  const normVerification = normalizeVerification(verification);
+  const withholdEstimateInReply =
+    normVerification?.tier === 'manual_review' || normVerification?.tier === 'flagged';
+  const model = buildLeadModel({
+    leadId,
+    email,
+    phone,
+    project,
+    company,
+    estimate,
+    payload,
+    withholdEstimateInReply,
+  });
   const previousEstStr = cleanStr(previousEstimate);
   const showPreviousEstimate = Boolean(revision && previousEstStr && previousEstStr !== model.estimateStr);
   const normalizedChanges = normalizeLeadChanges(changes, {
@@ -339,6 +516,7 @@ export function leadNotifyHtml({
     ? `<p style="margin:6px 0 0;color:${BRAND.muted};font-family:${FONT_STACK};font-size:13px;line-height:1.5;">Previous range: <span style="text-decoration:line-through;">${escapeHtml(previousEstStr)}</span></p>`
     : '';
 
+  const verificationBanner = renderVerificationBannerHtml(normVerification);
   const actionButtons = renderActionBar(model);
   const changesCard = revision ? renderChangesCard(normalizedChanges) : '';
   const sectionTables = model.sections.map((section) => renderSectionTable(section)).join('');
@@ -349,13 +527,26 @@ export function leadNotifyHtml({
     model.estimateStr,
   ].filter(Boolean);
 
+  let eyebrow = revision ? 'MetricsCRM revision alert' : 'MetricsCRM notification';
+  let title = revision ? 'Lead Updated by Client' : 'New Instant Estimate Lead';
+  let preheaderPrefix = revision ? 'Lead updated by client' : 'New instant estimate lead';
+
+  if (normVerification?.tier === 'flagged') {
+    eyebrow = 'MetricsCRM · Flagged Submission';
+    title = 'Flagged Lead Submission';
+    preheaderPrefix = 'Flagged submission (pricing withheld)';
+  } else if (normVerification?.tier === 'manual_review') {
+    eyebrow = 'MetricsCRM · Manual Review Required';
+    title = 'Manual Review Lead';
+    preheaderPrefix = 'Manual review required (personal email)';
+  }
+
   return emailDocument({
-    preheader: escapeHtml(
-      `${revision ? 'Lead updated by client' : 'New instant estimate lead'}: ${preheaderParts.join(' · ')}`
-    ),
-    title: revision ? 'Lead Updated by Client' : 'New Instant Estimate Lead',
-    eyebrow: revision ? 'MetricsCRM revision alert' : 'MetricsCRM notification',
+    preheader: escapeHtml(`${preheaderPrefix}: ${preheaderParts.join(' · ')}`),
+    title,
+    eyebrow,
     content: `
+      ${verificationBanner}
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border-collapse:separate;background:${BRAND.background};border:1px solid ${BRAND.border};border-left:5px solid ${BRAND.red};border-radius:10px;">
         <tr>
           <td style="padding:22px 24px;">
@@ -394,9 +585,11 @@ export function leadNotifyText({
   isRevision = false,
   previousEstimate,
   changes,
+  verification,
 } = {}) {
   const model = buildLeadModel({ leadId, email, phone, project, company, estimate, payload });
   const revision = Boolean(isRevision);
+  const normVerification = normalizeVerification(verification);
   const previousEstStr = cleanStr(previousEstimate);
   const showPreviousEstimate = Boolean(revision && previousEstStr && previousEstStr !== model.estimateStr);
   const normalizedChanges = normalizeLeadChanges(changes, {
@@ -405,13 +598,38 @@ export function leadNotifyText({
     currentEstimate: model.estimateStr,
   });
 
-  const heading = revision
+  let heading = revision
     ? '3D SCAN METRICS — LEAD UPDATED BY CLIENT'
     : '3D SCAN METRICS — NEW INSTANT ESTIMATE LEAD';
+  if (normVerification?.tier === 'flagged') {
+    heading = '3D SCAN METRICS — FLAGGED LEAD SUBMISSION';
+  } else if (normVerification?.tier === 'manual_review') {
+    heading = '3D SCAN METRICS — MANUAL REVIEW LEAD';
+  }
 
-  const lines = [
-    heading,
-    '='.repeat(heading.length),
+  const lines = [heading, '='.repeat(heading.length)];
+
+  if (normVerification?.tier === 'flagged') {
+    lines.push(
+      '',
+      'LEAD GUARD ALERT · FLAGGED SUBMISSION',
+      'No automated estimate email or edit link was sent to the submitter. Lead was saved as closed to keep your active pipeline clean.'
+    );
+    if (normVerification.reasons.length > 0) {
+      lines.push('Detected signals:');
+      for (const reason of normVerification.reasons) {
+        lines.push(`- ${reason}`);
+      }
+    }
+  } else if (normVerification?.tier === 'manual_review') {
+    lines.push(
+      '',
+      'LEAD GUARD ALERT · MANUAL REVIEW REQUIRED',
+      'Automated pricing & edit link were WITHHELD from the client (personal email domain). Review the scope below and reply directly if legitimate.'
+    );
+  }
+
+  lines.push(
     '',
     'LEAD SUMMARY',
     `Contact Person: ${model.contactName || '—'}`,
@@ -421,8 +639,8 @@ export function leadNotifyText({
     `Project:        ${model.projectName || '—'}`,
     `Site Location:  ${model.siteLocation || '—'}`,
     `Lead ID:        ${model.leadIdStr || '—'}`,
-    `Indicative Est: ${model.estimateStr || '—'}`,
-  ];
+    `Indicative Est: ${model.estimateStr || '—'}`
+  );
 
   if (showPreviousEstimate) {
     lines.push(`Previous Est:   ${previousEstStr}`);
@@ -611,7 +829,157 @@ function buildClientEstimateModel({
   };
 }
 
-function buildLeadModel({ leadId, email, phone, project, company, estimate, payload }) {
+function buildClientManualReviewModel({
+  project,
+  area,
+  complexity,
+  payload,
+  company,
+  email,
+  phone,
+}) {
+  const hasPayload = Boolean(isPlainObject(payload) && Object.keys(payload).length > 0);
+  const sanitizedPayload = hasPayload ? { ...payload } : {};
+  delete sanitizedPayload.publicEstimate;
+  delete sanitizedPayload.publicLow;
+  delete sanitizedPayload.publicMid;
+  delete sanitizedPayload.publicHigh;
+
+  const mergedPayload = hasPayload
+    ? {
+        area,
+        complexity,
+        ...sanitizedPayload,
+      }
+    : {
+        area,
+        complexity,
+      };
+
+  const leadModel = buildLeadModel({
+    email,
+    phone,
+    project,
+    company,
+    estimate: '',
+    payload: mergedPayload,
+  });
+
+  const siteAreaText = formatSiteArea(mergedPayload);
+  const complexityText = cleanStr(mergedPayload.complexity || complexity) || 'Not specified';
+  const clientReplyMailto = buildManualReviewReplyMailto({
+    projectName: leadModel.projectName,
+  });
+
+  return {
+    projectName: leadModel.projectName,
+    siteAreaText,
+    complexityText,
+    siteLocation: leadModel.siteLocation,
+    formattedDeliverables: leadModel.formattedDeliverables,
+    hasPayload,
+    recapSections: leadModel.sections.filter((section) => section.number <= 4),
+    clientReplyMailto,
+  };
+}
+
+function buildManualReviewReplyMailto({ projectName }) {
+  const safeProj = collapseInline(projectName || 'My Project', 110) || 'My Project';
+  const subject = `Re: Scoping Request - ${safeProj}`;
+  const body = [
+    'Hi Isaiah,',
+    '',
+    `Following up on my 3D laser scanning scoping request for ${safeProj}:`,
+    '',
+    'Here are any additional project details, drawings, or company contact info:',
+    '',
+  ].join('\r\n');
+
+  const url = `mailto:${ENGINEER_EMAIL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  if (url.length <= 1800) return url;
+
+  const fallbackSubject = 'Re: Scoping Request';
+  const fallbackBody = [
+    'Hi Isaiah,',
+    '',
+    'Following up on my 3D laser scanning scoping request:',
+    '',
+  ].join('\r\n');
+  return `mailto:${ENGINEER_EMAIL}?subject=${encodeURIComponent(fallbackSubject)}&body=${encodeURIComponent(fallbackBody)}`;
+}
+
+function normalizeVerification(verification) {
+  if (!isPlainObject(verification)) return null;
+  const tier = cleanStr(verification.tier).toLowerCase();
+  if (tier !== 'manual_review' && tier !== 'flagged' && tier !== 'instant') {
+    return null;
+  }
+  const reasons = Array.isArray(verification.reasons)
+    ? verification.reasons.map((r) => cleanStr(r)).filter(Boolean)
+    : [];
+  return {
+    tier,
+    emailKind: cleanStr(verification.emailKind),
+    reasons,
+  };
+}
+
+function renderVerificationBannerHtml(verification) {
+  if (!verification || verification.tier === 'instant') return '';
+
+  if (verification.tier === 'flagged') {
+    const reasonsHtml =
+      verification.reasons.length > 0
+        ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:10px 0 0;border-collapse:collapse;">
+            ${verification.reasons
+              .map(
+                (reason) => `
+              <tr>
+                <td valign="top" width="14" style="width:14px;padding:2px 0;color:#b91c1c;font-family:${FONT_STACK};font-size:13px;font-weight:700;line-height:1.45;">&bull;</td>
+                <td valign="top" style="padding:2px 0;color:#7f1d1d;font-family:${FONT_STACK};font-size:13px;line-height:1.45;word-break:break-word;">${escapeHtml(reason)}</td>
+              </tr>`
+              )
+              .join('')}
+          </table>`
+        : '';
+
+    return `
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 18px;border-collapse:separate;background:#fef2f2;border:1px solid #fecaca;border-left:5px solid ${BRAND.ctaRed};border-radius:10px;">
+        <tr>
+          <td style="padding:16px 20px;">
+            <p style="margin:0 0 6px;color:#b91c1c;font-family:${FONT_STACK};font-size:11px;font-weight:700;letter-spacing:0.9px;line-height:1.4;text-transform:uppercase;">Flagged Submission &middot; Pricing &amp; Client Email Withheld</p>
+            <p style="margin:0;color:#7f1d1d;font-family:${FONT_STACK};font-size:13px;line-height:1.55;">No automated estimate email or edit link was sent to the submitter. Lead was saved as <strong style="color:#7f1d1d;">closed</strong> to keep your active pipeline clean.</p>
+            ${reasonsHtml}
+          </td>
+        </tr>
+      </table>`;
+  }
+
+  if (verification.tier === 'manual_review') {
+    return `
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 18px;border-collapse:separate;background:${BRAND.diffBackground};border:1px solid ${BRAND.diffBorder};border-left:5px solid ${BRAND.orange};border-radius:10px;">
+        <tr>
+          <td style="padding:16px 20px;">
+            <p style="margin:0 0 6px;color:${BRAND.orangeText};font-family:${FONT_STACK};font-size:11px;font-weight:700;letter-spacing:0.9px;line-height:1.4;text-transform:uppercase;">Manual Review Required &middot; Personal Email Domain</p>
+            <p style="margin:0;color:${BRAND.navy};font-family:${FONT_STACK};font-size:13px;line-height:1.55;">Automated pricing &amp; edit link were <strong>WITHHELD</strong> from the client (personal email domain). Review the scope below and reply directly if legitimate.</p>
+          </td>
+        </tr>
+      </table>`;
+  }
+
+  return '';
+}
+
+function buildLeadModel({
+  leadId,
+  email,
+  phone,
+  project,
+  company,
+  estimate,
+  payload,
+  withholdEstimateInReply = false,
+}) {
   const p = isPlainObject(payload) ? payload : {};
 
   const contactName = cleanStr(p.contact_name || p.contact);
@@ -631,6 +999,7 @@ function buildLeadModel({ leadId, email, phone, project, company, estimate, payl
         contactName,
         projectName,
         estimateStr,
+        withholdEstimateInReply,
       })
     : null;
 
@@ -961,10 +1330,16 @@ function buildClientReplyMailto({ projectName, estimateStr, isRevision }) {
   return `mailto:${ENGINEER_EMAIL}?subject=${encodeURIComponent(fallbackSubject)}&body=${encodeURIComponent(fallbackBody)}`;
 }
 
-function buildReplyMailto({ email, contactName, projectName, estimateStr }) {
+function buildReplyMailto({
+  email,
+  contactName,
+  projectName,
+  estimateStr,
+  withholdEstimateInReply = false,
+}) {
   const safeProj = collapseInline(projectName || 'Your Project', 110) || 'Your Project';
   const safeContact = collapseInline(contactName, 60);
-  const safeEst = collapseInline(estimateStr, 60);
+  const safeEst = withholdEstimateInReply ? '' : collapseInline(estimateStr, 60);
 
   const subject = `Re: Your 3D Laser Scanning Estimate - ${safeProj}`;
   const greeting = safeContact ? `Hi ${safeContact},` : 'Hi there,';
