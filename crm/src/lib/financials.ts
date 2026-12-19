@@ -4,6 +4,7 @@ import {
   convertToZar,
   normalizeCurrency,
   normalizeExchangeRate,
+  parseBooleanFlag,
 } from './specialConditions';
 
 export interface CalculatorQuoteInput {
@@ -47,6 +48,7 @@ export interface ResolvedLeadPricingInputs {
   accuracy: string;
   bimLevel: string;
   systems: string[] | string | undefined;
+  includeTravel: boolean;
   travelAccommodationCost: number | undefined;
   distanceKm: number;
   finalPrice: number | undefined;
@@ -119,11 +121,21 @@ export function resolveLeadPricingInputs(lead: any): ResolvedLeadPricingInputs {
     payloadObj.travelAccommodationCost ??
     lead?.travelCost ??
     payloadObj.travelCost;
-  const travelAccommodationCost =
+  const parsedTravel =
     explicitTravel != null && explicitTravel !== '' && Number.isFinite(Number(explicitTravel))
       ? Math.max(0, Number(explicitTravel))
       : undefined;
-  const distanceKm = Number(lead?.distanceKm || payloadObj.distanceKm || 0) || 0;
+  const rawDistanceKm = Number(lead?.distanceKm || payloadObj.distanceKm || 0) || 0;
+  const legacyTravelFallback = (parsedTravel ?? 0) > 0 || rawDistanceKm > 0;
+  const rawIncludeTravel =
+    lead?.includeTravel != null ? lead.includeTravel : payloadObj.includeTravel;
+  const includeTravel =
+    rawIncludeTravel != null
+      ? parseBooleanFlag(rawIncludeTravel, legacyTravelFallback)
+      : legacyTravelFallback;
+
+  const travelAccommodationCost = !includeTravel ? 0 : parsedTravel;
+  const distanceKm = !includeTravel ? 0 : rawDistanceKm;
   const finalPrice = Number(lead?.quoteTotal) > 0 ? Number(lead.quoteTotal) : undefined;
   const currency = normalizeCurrency(lead?.currency ?? payloadObj.currency);
   const exchangeRate = normalizeExchangeRate(lead?.exchangeRate ?? payloadObj.exchangeRate);
@@ -148,6 +160,7 @@ export function resolveLeadPricingInputs(lead: any): ResolvedLeadPricingInputs {
     accuracy,
     bimLevel,
     systems,
+    includeTravel,
     travelAccommodationCost,
     distanceKm,
     finalPrice,
@@ -224,6 +237,8 @@ export function getLeadBreakdownItems(lead: any): LineItem[] {
     systems: resolved.systems,
     areaUnknown: resolved.areaUnknown,
     areaBucket: resolved.areaBucket,
+    includeTravel: resolved.includeTravel,
+    currency: resolved.currency,
     travelAccommodationCost: resolved.travelAccommodationCost,
     distanceKm: resolved.distanceKm,
     finalPrice: resolved.finalPrice,

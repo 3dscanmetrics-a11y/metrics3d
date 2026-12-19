@@ -69,6 +69,8 @@ export type QuoteInput = {
   bimLevel?: string;
   lod?: string;
   systems?: string[] | string;
+  includeTravel?: boolean;
+  currency?: 'ZAR' | 'USD';
   distanceKm?: number;
   travelCost?: number;
   travelAccommodationCost?: number;
@@ -295,13 +297,16 @@ export function calculatePoint(config: PricingConfig, input: QuoteInput) {
   const processingCost = rawAreaCost * processingMult;
 
   // Direct Travel & Accommodation Cost Bundled Figure (or distance fallback)
+  const includeTravel = input.includeTravel !== false;
   let travelAccomCost = 0;
-  if (input.travelAccommodationCost != null) {
-    travelAccomCost = Math.max(0, Number(input.travelAccommodationCost) || 0);
-  } else if (input.travelCost != null) {
-    travelAccomCost = Math.max(0, Number(input.travelCost) || 0);
-  } else if (input.distanceKm != null && Number(input.distanceKm) > 0) {
-    travelAccomCost = calculateTravelCost(input.distanceKm).costZar;
+  if (includeTravel) {
+    if (input.travelAccommodationCost != null) {
+      travelAccomCost = Math.max(0, Number(input.travelAccommodationCost) || 0);
+    } else if (input.travelCost != null) {
+      travelAccomCost = Math.max(0, Number(input.travelCost) || 0);
+    } else if (input.distanceKm != null && Number(input.distanceKm) > 0) {
+      travelAccomCost = calculateTravelCost(input.distanceKm).costZar;
+    }
   }
 
   let mid = fieldCost + processingCost + travelAccomCost;
@@ -332,7 +337,13 @@ export function calculatePoint(config: PricingConfig, input: QuoteInput) {
   const travelLine =
     travelAccomCost > 0
       ? { label: 'Travel & Accommodation Allowance', amount: travelAccomCost }
-      : { label: 'Travel & Accommodation (Local — Gauteng)', amount: 0 };
+      : {
+          label:
+            input.currency === 'USD'
+              ? 'Travel & Accommodation'
+              : 'Travel & Accommodation (Local — Gauteng)',
+          amount: 0,
+        };
 
   const formatAccessLabel = (rawAccess: string): string => {
     const lower = rawAccess.toLowerCase();
@@ -360,7 +371,10 @@ export function calculatePoint(config: PricingConfig, input: QuoteInput) {
     });
   }
 
-  lines.push(...deliverableLines, travelLine);
+  lines.push(...deliverableLines);
+  if (includeTravel) {
+    lines.push(travelLine);
+  }
 
   return {
     amount: mid,
@@ -438,6 +452,10 @@ export function calculateQuote(
     accuracy: extras?.accuracy,
     bimLevel: extras?.bimLevel,
     systems: extras?.systems,
+    includeTravel: extras?.includeTravel,
+    travelAccommodationCost: extras?.travelAccommodationCost,
+    travelCost: extras?.travelCost,
+    distanceKm: extras?.distanceKm,
     areaUnknown: extras?.areaUnknown,
     areaBucket: extras?.areaBucket,
     baseRate: overrides?.baseRate,

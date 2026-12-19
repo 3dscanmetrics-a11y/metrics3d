@@ -16,6 +16,7 @@ import {
   formatMoney,
   normalizeCurrency,
   normalizeExchangeRate,
+  parseBooleanFlag,
 } from '@/lib/specialConditions';
 import { draftOverdueInvoiceEmail } from '@/lib/ai/followup';
 import {
@@ -1310,9 +1311,19 @@ export async function createAdminQuote(formData: FormData) {
   const access = String(formData.get('access') || 'Standard business hours only');
   const accuracy = String(formData.get('accuracy') || 'Standard');
   const bimLevel = String(formData.get('bimLevel') || '300');
-  const distanceKm = Number(formData.get('distanceKm')) || 0;
-  
-  const travelAccommodationCost = Number(formData.get('travelAccommodationCost') || formData.get('travelCost')) || 0;
+  const rawDistanceKm = Number(formData.get('distanceKm')) || 0;
+  const rawTravelCost = Math.max(
+    0,
+    Number(formData.get('travelAccommodationCost') || formData.get('travelCost')) || 0
+  );
+  const hasIncludeTravelField = formData.has('includeTravel');
+  const includeTravel = hasIncludeTravelField
+    ? parseBooleanFlag(formData.get('includeTravel'), false)
+    : rawTravelCost > 0 || rawDistanceKm > 0;
+  const travelAccommodationCost = includeTravel ? rawTravelCost : 0;
+  const hasExplicitTravel =
+    formData.has('travelAccommodationCost') || formData.has('travelCost');
+  const distanceKm = !includeTravel || hasExplicitTravel ? 0 : rawDistanceKm;
   
   let deliverables: string[] = [];
   try {
@@ -1338,7 +1349,8 @@ export async function createAdminQuote(formData: FormData) {
     accuracy,
     bimLevel,
     systems,
-    travelAccommodationCost: travelAccommodationCost > 0 ? travelAccommodationCost : undefined,
+    includeTravel,
+    travelAccommodationCost: !includeTravel || hasExplicitTravel ? travelAccommodationCost : undefined,
     distanceKm,
   });
 
@@ -1396,6 +1408,7 @@ export async function createAdminQuote(formData: FormData) {
     accuracy,
     bimLevel,
     systems,
+    includeTravel,
     travelAccommodationCost,
     travelCost: travelAccommodationCost,
     distanceKm,
@@ -1664,7 +1677,16 @@ function quoteFromForm(formData: FormData) {
   const email = String(formData.get('email') || '').trim();
   const company = String(formData.get('company') || '').trim();
   const phone = String(formData.get('phone') || '').trim();
-  const travelAccommodationCost = Number(formData.get('travelAccommodationCost') || formData.get('travelCost')) || 0;
+  const rawDistanceKm = Number(formData.get('distanceKm')) || 0;
+  const rawTravelCost = Math.max(
+    0,
+    Number(formData.get('travelAccommodationCost') || formData.get('travelCost')) || 0
+  );
+  const hasIncludeTravelField = formData.has('includeTravel');
+  const includeTravel = hasIncludeTravelField
+    ? parseBooleanFlag(formData.get('includeTravel'), false)
+    : rawTravelCost > 0 || rawDistanceKm > 0;
+  const travelAccommodationCost = includeTravel ? rawTravelCost : 0;
   const area = Number(formData.get('area')) || 0;
   const areaUnknown = String(formData.get('areaUnknown') || '') === 'true';
   const areaBucket = Number(formData.get('areaBucket') || area) || undefined;
@@ -1691,6 +1713,7 @@ function quoteFromForm(formData: FormData) {
     accuracy,
     bimLevel,
     systems,
+    includeTravel,
     travelAccommodationCost,
   });
 
@@ -1731,6 +1754,7 @@ function quoteFromForm(formData: FormData) {
     email,
     company,
     phone,
+    includeTravel,
     travelAccommodationCost,
     area,
     areaUnknown,
@@ -1778,6 +1802,7 @@ async function persistLeadQuote(
     access: q.access,
     accuracy: q.accuracy,
     bimLevel: q.bimLevel,
+    includeTravel: q.includeTravel,
     travelAccommodationCost: q.travelAccommodationCost,
     travelCost: q.travelAccommodationCost,
     distanceKm: 0,

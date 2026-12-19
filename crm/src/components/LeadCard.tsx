@@ -5,6 +5,7 @@ import { Briefcase, ChevronDown, Clock, Cpu, Crosshair, Ruler, Settings, Trash2 
 import QuoteEditor from './QuoteEditor';
 import { acceptQuoteAndGenerateInvoice, deleteLead } from '../app/actions';
 import { AREA_BUCKETS, calculateEstimateRange, DEFAULT_PRICING, isHighPrecisionAccuracy } from '@/lib/pricing';
+import { parseBooleanFlag } from '@/lib/specialConditions';
 
 type Lead = {
   id: string;
@@ -102,6 +103,13 @@ export default function LeadCard({ lead, defaultOpen = false }: { lead: Lead; de
       ? (p.deliverables as string[])
       : ['raw'];
 
+    const rawTravel = Math.max(0, Number(p.travelAccommodationCost ?? p.travelCost ?? 0) || 0);
+    const rawKm = Number(p.distanceKm || 0) || 0;
+    const includeTravel =
+      p.includeTravel != null
+        ? parseBooleanFlag(p.includeTravel, rawTravel > 0 || rawKm > 0)
+        : rawTravel > 0 || rawKm > 0;
+
     return calculateEstimateRange(DEFAULT_PRICING, {
       area: Number(lead.area) || 0,
       complexity: lead.complexity || 'Commercial/Retail/Residential',
@@ -112,6 +120,8 @@ export default function LeadCard({ lead, defaultOpen = false }: { lead: Lead; de
       systems: p.systems as string[] | string | undefined,
       areaUnknown: Boolean(p.areaUnknown),
       areaBucket: p.areaBucket ? Number(p.areaBucket) : Number(lead.area) || undefined,
+      includeTravel,
+      travelAccommodationCost: includeTravel ? rawTravel : 0,
     });
   }, [lead]);
 

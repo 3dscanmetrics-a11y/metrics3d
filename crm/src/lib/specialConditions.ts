@@ -8,6 +8,17 @@ export function normalizeCurrency(raw: unknown): QuoteCurrency {
   return s === 'USD' ? 'USD' : 'ZAR';
 }
 
+export function parseBooleanFlag(raw: unknown, fallback: boolean): boolean {
+  if (raw === true || raw === 1) return true;
+  if (raw === false || raw === 0) return false;
+  if (typeof raw === 'string') {
+    const s = raw.trim().toLowerCase();
+    if (s === 'true' || s === '1' || s === 'yes' || s === 'on') return true;
+    if (s === 'false' || s === '0' || s === 'no' || s === 'off') return false;
+  }
+  return fallback;
+}
+
 export function normalizeExchangeRate(raw: unknown): number {
   const n = Number(raw);
   if (!Number.isFinite(n) || n < 0.01) return DEFAULT_USD_RATE;
