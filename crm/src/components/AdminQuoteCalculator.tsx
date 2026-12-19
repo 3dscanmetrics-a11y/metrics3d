@@ -26,15 +26,19 @@ import {
 } from '@/lib/pricing';
 import {
   type QuoteCurrency,
+  type SpecialConditionPreset,
   DEFAULT_USD_RATE,
   FNB_SWIFT_CODE,
   normalizeExchangeRate,
+  normalizeLodLevel,
   convertFromZar,
   convertToZar,
   formatMoney,
   formatMoneyRange,
   formatZeroLineStatus,
-  SPECIAL_CONDITION_PRESETS,
+  getSpecialConditionPresets,
+  syncLodPresetInText,
+  toggleSpecialConditionPresetText,
 } from '@/lib/specialConditions';
 import { createAdminQuote, sendQuoteEmail } from '../app/actions';
 import { ClientRecord } from './ClientManagement';
@@ -194,17 +198,16 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
     setCurrency(nextCurrency);
   }
 
-  function toggleSpecialConditionPreset(presetText: string) {
-    setSpecialConditions((prev) => {
-      if (prev.includes(presetText)) {
-        return prev
-          .replace(presetText, '')
-          .replace(/\n{3,}/g, '\n\n')
-          .trim();
-      }
-      const trimmed = prev.trim();
-      return trimmed ? `${trimmed}\n\n${presetText}` : presetText;
-    });
+  const activePresets = useMemo(() => getSpecialConditionPresets(bimLevel), [bimLevel]);
+
+  function handleBimLevelChange(nextLod: string) {
+    const normalized = normalizeLodLevel(nextLod);
+    setBimLevel(normalized);
+    setSpecialConditions((prev) => syncLodPresetInText(prev, normalized));
+  }
+
+  function toggleSpecialConditionPreset(preset: SpecialConditionPreset) {
+    setSpecialConditions((prev) => toggleSpecialConditionPresetText(prev, preset));
   }
 
   function handleClientSelect(clientId: string) {
@@ -804,7 +807,7 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
                     </label>
                     <select
                       value={bimLevel}
-                      onChange={(e) => setBimLevel(e.target.value)}
+                      onChange={(e) => handleBimLevelChange(e.target.value)}
                       className="w-full border border-orange-300 rounded-lg px-3 py-2 text-xs bg-white font-medium text-gray-900 focus:ring-2 focus:ring-orange-500"
                     >
                       <option value="100">LOD 100 — Conceptual / Massing (×0.60)</option>
@@ -1008,12 +1011,26 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
 
             {/* PROJECT-SPECIFIC SPECIAL CONDITIONS CARD (SECTION 11 — OPTIONAL) */}
             <div className="border border-slate-200 rounded-xl bg-slate-50/70 p-3.5 mb-4 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center space-x-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <ScrollText className="w-3.5 h-3.5 text-orange-600 shrink-0" />
                   <h5 className="text-[11px] font-bold text-slate-800 uppercase tracking-wider">
                     Project-Specific Special Conditions (Section 11 — Optional)
                   </h5>
+                  {mode === 'custom' && (
+                    <select
+                      aria-label="Custom BoQ Modelling LOD Level"
+                      title="Select LOD level for Modelling Scope preset"
+                      value={bimLevel}
+                      onChange={(e) => handleBimLevelChange(e.target.value)}
+                      className="border border-orange-300 bg-orange-50/80 text-orange-900 rounded-md px-1.5 py-0.5 text-[10px] font-bold focus:ring-2 focus:ring-orange-500 cursor-pointer"
+                    >
+                      <option value="100">LOD 100</option>
+                      <option value="200">LOD 200</option>
+                      <option value="300">LOD 300</option>
+                      <option value="400">LOD 400</option>
+                    </select>
+                  )}
                 </div>
                 {specialConditions.trim().length > 0 && (
                   <button
@@ -1028,14 +1045,14 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
               </div>
 
               <div className="flex flex-wrap gap-1.5">
-                {SPECIAL_CONDITION_PRESETS.map((preset) => {
+                {activePresets.map((preset) => {
                   const isActive = specialConditions.includes(preset.text);
                   return (
                     <button
                       key={preset.id}
                       type="button"
                       title={preset.shortDesc}
-                      onClick={() => toggleSpecialConditionPreset(preset.text)}
+                      onClick={() => toggleSpecialConditionPreset(preset)}
                       className={`text-[10px] font-bold px-2.5 py-1 rounded-full border transition-all inline-flex items-center space-x-1 cursor-pointer ${
                         isActive
                           ? 'bg-emerald-50 text-emerald-800 border-emerald-300 shadow-2xs'
@@ -1053,7 +1070,7 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
                 rows={4}
                 value={specialConditions}
                 onChange={(e) => setSpecialConditions(e.target.value)}
-                placeholder="Optional project-specific clauses (e.g. client-covered SADC travel, DGDA customs clearance, plant LOD 300 exclusions, standby rate). Printed as Section 11 above the Signature Block on the Quote PDF."
+                placeholder="Optional project-specific clauses (e.g. client-covered SADC travel, DGDA customs clearance, LOD modelling scope exclusions, standby rate). Printed as Section 11 above the Signature Block on the Quote PDF."
                 className="w-full border border-gray-300 rounded-lg px-2.5 py-2 text-[11px] bg-white text-gray-800 focus:ring-2 focus:ring-orange-500"
               />
             </div>
