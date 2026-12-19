@@ -5,11 +5,20 @@ import { revalidatePath } from 'next/cache';
 import { randomUUID } from 'crypto';
 import { generateQuotePDF, generateTaxInvoicePDF, generateClientStatementPDF } from '@/lib/pdf';
 import { Resend } from 'resend';
-import { calculateEstimateRange, DEFAULT_PRICING, formatRange } from '@/lib/pricing';
-import { generateInvoiceLineItems, getLeadBreakdownItems } from '@/lib/financials';
+import { calculateEstimateRange, DEFAULT_PRICING } from '@/lib/pricing';
+import { generateInvoiceLineItems, getLeadBreakdownItems, resolveLeadPricingInputs } from '@/lib/financials';
+import {
+  DEFAULT_USD_RATE,
+  FNB_SWIFT_CODE,
+  type QuoteCurrency,
+  convertFromZar,
+  convertToZar,
+  formatMoney,
+  normalizeCurrency,
+  normalizeExchangeRate,
+} from '@/lib/specialConditions';
 import { draftOverdueInvoiceEmail } from '@/lib/ai/followup';
 import {
-  formatZarCurrency,
   renderBrandedCrmEmail,
   sanitizeEmailSubject,
   type EmailSummaryRow,
@@ -47,6 +56,63 @@ function formatEmailDate(raw?: string | null): string {
     month: 'short',
     day: 'numeric',
   });
+}
+
+function resolveQuoteDisplayTotal(lead: any): { currency: QuoteCurrency; displayTotal: number } {
+  const resolved = resolveLeadPricingInputs(lead);
+  const { currency, exchangeRate, customItemsCurrency, firmAmountDisplay, isCustomBoq, customItems } = resolved;
+  if (isCustomBoq) {
+    const displayTotal =
+      Math.round(
+        customItems.reduce((sum: number, it: any) => {
+          const qtyRaw = it.quantity != null && it.quantity !== '' ? Number(it.quantity) : 1;
+          const qty = Number.isFinite(qtyRaw) ? Math.max(0, qtyRaw) : 1;
+          const rawUnit = Number(it.unitPrice ?? it.unitPriceZar ?? 0) || 0;
+          const explicitTotal = it.total ?? it.totalZar;
+          const rawTotal =
+            explicitTotal != null && explicitTotal !== '' && Number.isFinite(Number(explicitTotal))
+              ? Number(explicitTotal)
+              : qty * rawUnit;
+          const converted =
+            customItemsCurrency === currency
+              ? rawTotal
+              : customItemsCurrency === 'USD'
+                ? convertToZar(rawTotal, 'USD', exchangeRate)
+                : convertFromZar(rawTotal, 'USD', exchangeRate);
+          return sum + converted;
+        }, 0) * 100
+      ) / 100;
+    return { currency, displayTotal };
+  }
+  const quoteTotalZar = Number(lead?.quoteTotal || resolved.finalPrice || 0);
+  const displayTotal =
+    currency === 'USD' && firmAmountDisplay && firmAmountDisplay > 0
+      ? Math.round(firmAmountDisplay * 100) / 100
+      : convertFromZar(quoteTotalZar, currency, exchangeRate);
+  return { currency, displayTotal };
+}
+
+function resolveInvoiceDisplayAmounts(inv: any): {
+  currency: QuoteCurrency;
+  exchangeRate: number;
+  totalDisplay: number;
+  paidDisplay: number;
+  balanceDisplay: number;
+} {
+  const currency = normalizeCurrency(inv?.currency);
+  const exchangeRate = normalizeExchangeRate(inv?.exchangeRate);
+  const totalZar = Number(inv?.amount || 0);
+  const paidZar = Number(inv?.amountPaid || 0);
+  const totalDisplay =
+    currency === 'USD' && Number(inv?.amountDisplay) > 0
+      ? Math.round(Number(inv.amountDisplay) * 100) / 100
+      : convertFromZar(totalZar, currency, exchangeRate);
+  const isPaid = String(inv?.status || '').toUpperCase() === 'PAID';
+  const paidDisplay = isPaid
+    ? totalDisplay
+    : Math.min(totalDisplay, convertFromZar(paidZar, currency, exchangeRate));
+  const balanceDisplay = Math.max(0, Math.round((totalDisplay - paidDisplay) * 100) / 100);
+  return { currency, exchangeRate, totalDisplay, paidDisplay, balanceDisplay };
 }
 
 export async function getLeads() {
@@ -216,6 +282,18 @@ export async function getInvoices() {
         ? targetStage
         : null;
 
+    const resolvedLead = lead ? resolveLeadPricingInputs(lead) : null;
+    const invCurrency: QuoteCurrency = resolvedLead?.currency ?? 'ZAR';
+    const invExchangeRate = resolvedLead?.exchangeRate ?? DEFAULT_USD_RATE;
+    const invAmountDisplay =
+      resolvedLead &&
+      resolvedLead.currency === 'USD' &&
+      resolvedLead.firmAmountDisplay &&
+      resolvedLead.firmAmountDisplay > 0 &&
+      Math.abs(invAmount - Number(lead?.quoteTotal || 0)) < 1
+        ? resolvedLead.firmAmountDisplay
+        : undefined;
+
     invoices.push({
       ...row,
       id: invId,
@@ -234,6 +312,9 @@ export async function getInvoices() {
       project: String(row.project || lead?.project || '3D Laser Scanning Services'),
       amount: invAmount,
       amountPaid,
+      currency: invCurrency,
+      exchangeRate: invExchangeRate,
+      amountDisplay: invAmountDisplay,
       status: statusStr,
       createdAt: createdAtIso,
       dueDate: computedDueDate,
@@ -472,7 +553,7 @@ export async function sendCustomQuoteEmail(formData: FormData) {
     if (lead.company) {
       summaryRows.push({ label: 'Client / Company', value: String(lead.company) });
     }
-    const quoteTotalNum = Number(lead.quoteTotal || 0);
+    const { currency: quoteCurrency, displayTotal: quoteDisplayTotal } = resolveQuoteDisplayTotal(lead);
     const rendered = renderBrandedCrmEmail({
       preheader: `Formal quotation for ${projectTitle}`,
       eyebrow: 'Formal Quotation',
@@ -482,8 +563,8 @@ export async function sendCustomQuoteEmail(formData: FormData) {
         messageBody ||
         `Hi ${String(lead.name || 'there')},\n\nPlease find attached your formal quotation for ${projectTitle}.\n\nPlease reply directly if you have any questions or would like to confirm site mobilisation dates.`,
       summaryRows,
-      highlightLabel: quoteTotalNum > 0 ? 'Quoted Total' : undefined,
-      highlightValue: quoteTotalNum > 0 ? formatZarCurrency(quoteTotalNum) : undefined,
+      highlightLabel: quoteDisplayTotal > 0 ? 'Quoted Total' : undefined,
+      highlightValue: quoteDisplayTotal > 0 ? formatMoney(quoteDisplayTotal, quoteCurrency) : undefined,
       attachmentNames: attachments.map((a) => a.filename),
     });
 
@@ -549,9 +630,12 @@ export async function sendCustomInvoiceEmail(formData: FormData) {
     const resend = new Resend(process.env.RESEND_API_KEY);
     const invRef = `INV-${String(inv.id).slice(0, 8).toUpperCase()}`;
     const projectTitle = String(inv.project || '3D Scanning Services');
-    const totalAmount = Number(inv.amount || 0);
-    const paidAmount = Number(inv.amountPaid || 0);
-    const balanceDue = Math.max(0, Math.round((totalAmount - paidAmount) * 100) / 100);
+    const {
+      currency: invCurrency,
+      totalDisplay,
+      paidDisplay,
+      balanceDisplay,
+    } = resolveInvoiceDisplayAmounts(inv);
     const dueDateDisplay = formatEmailDate(inv.dueDate);
 
     const summaryRows: EmailSummaryRow[] = [
@@ -561,10 +645,10 @@ export async function sendCustomInvoiceEmail(formData: FormData) {
     if (dueDateDisplay) {
       summaryRows.push({ label: 'Due Date', value: dueDateDisplay });
     }
-    if (paidAmount > 0) {
+    if (paidDisplay > 0) {
       summaryRows.push(
-        { label: 'Total Invoiced', value: formatZarCurrency(totalAmount) },
-        { label: 'Payments Received', value: formatZarCurrency(paidAmount), tone: 'success' }
+        { label: 'Total Invoiced', value: formatMoney(totalDisplay, invCurrency) },
+        { label: 'Payments Received', value: formatMoney(paidDisplay, invCurrency), tone: 'success' }
       );
     }
 
@@ -577,8 +661,8 @@ export async function sendCustomInvoiceEmail(formData: FormData) {
         messageBody ||
         `Dear ${inv.contactName || inv.clientName || 'Valued Client'},\n\nPlease find attached your Invoice ${invRef} for ${projectTitle}.\n\nPayment terms and banking details are provided in the attached PDF.`,
       summaryRows,
-      highlightLabel: paidAmount > 0 ? 'Balance Due' : 'Amount Due',
-      highlightValue: formatZarCurrency(paidAmount > 0 ? balanceDue : totalAmount),
+      highlightLabel: paidDisplay > 0 ? 'Balance Due' : 'Amount Due',
+      highlightValue: formatMoney(paidDisplay > 0 ? balanceDisplay : totalDisplay, invCurrency),
       attachmentNames: attachments.map((a) => a.filename),
     });
 
@@ -612,9 +696,12 @@ export async function sendInvoiceEmail(invoiceId: string) {
     const resend = new Resend(process.env.RESEND_API_KEY);
     const invRef = `INV-${String(inv.id).slice(0, 8).toUpperCase()}`;
     const projectTitle = String(inv.project || '3D Scanning Services');
-    const totalAmount = Number(inv.amount || 0);
-    const paidAmount = Number(inv.amountPaid || 0);
-    const balanceDue = Math.max(0, Math.round((totalAmount - paidAmount) * 100) / 100);
+    const {
+      currency: invCurrency,
+      totalDisplay,
+      paidDisplay,
+      balanceDisplay,
+    } = resolveInvoiceDisplayAmounts(inv);
     const dueDateDisplay = formatEmailDate(inv.dueDate);
     const attachmentFilename = `Invoice_${projectTitle.replace(/\s+/g, '_')}.pdf`;
 
@@ -625,10 +712,10 @@ export async function sendInvoiceEmail(invoiceId: string) {
     if (dueDateDisplay) {
       summaryRows.push({ label: 'Due Date', value: dueDateDisplay });
     }
-    if (paidAmount > 0) {
+    if (paidDisplay > 0) {
       summaryRows.push(
-        { label: 'Total Invoiced', value: formatZarCurrency(totalAmount) },
-        { label: 'Payments Received', value: formatZarCurrency(paidAmount), tone: 'success' }
+        { label: 'Total Invoiced', value: formatMoney(totalDisplay, invCurrency) },
+        { label: 'Payments Received', value: formatMoney(paidDisplay, invCurrency), tone: 'success' }
       );
     }
 
@@ -639,8 +726,8 @@ export async function sendInvoiceEmail(invoiceId: string) {
       channelLabel: '3D Scan Metrics Invoicing',
       plainBody: `Dear ${inv.contactName || inv.clientName || 'Valued Client'},\n\nPlease find attached your Invoice ${invRef} for ${projectTitle}.\n\nPayment terms and banking details are specified in the attached PDF invoice. Please reply with proof of payment once processed.`,
       summaryRows,
-      highlightLabel: paidAmount > 0 ? 'Balance Due' : 'Amount Due',
-      highlightValue: formatZarCurrency(paidAmount > 0 ? balanceDue : totalAmount),
+      highlightLabel: paidDisplay > 0 ? 'Balance Due' : 'Amount Due',
+      highlightValue: formatMoney(paidDisplay > 0 ? balanceDisplay : totalDisplay, invCurrency),
       attachmentNames: [attachmentFilename],
     });
 
@@ -867,8 +954,13 @@ export async function sendInvoiceReminder(
     month: 'short',
     day: 'numeric',
   });
-  const fmtZAR = (val: number) =>
-    new Intl.NumberFormat('en-ZA', { style: 'currency', currency: 'ZAR' }).format(val || 0);
+  const {
+    currency: invCurrency,
+    totalDisplay,
+    paidDisplay,
+    balanceDisplay,
+  } = resolveInvoiceDisplayAmounts(inv);
+  const fmtInvMoney = (val: number) => formatMoney(val, invCurrency);
 
   // Build both PDFs: 1) Invoice PDF and 2) Per-Project Statement of Account PDF
   const invoicePdfBuffer = await generateTaxInvoicePDF(inv);
@@ -927,7 +1019,7 @@ export async function sendInvoiceReminder(
   if (process.env.RESEND_API_KEY) {
     const resend = new Resend(process.env.RESEND_API_KEY);
     const rendered = renderBrandedCrmEmail({
-      preheader: `${headingBadge}: ${invRef} (${fmtZAR(balanceDue)} outstanding)`,
+      preheader: `${headingBadge}: ${invRef} (${fmtInvMoney(balanceDisplay)} outstanding)`,
       eyebrow: headingBadge,
       title: emailTitle,
       channelLabel: '3D Scan Metrics Accounts',
@@ -936,14 +1028,17 @@ export async function sendInvoiceReminder(
         { label: 'Invoice Reference', value: invRef },
         { label: 'Project Scope', value: projectScope },
         { label: 'Due Date', value: dueDateDisplay },
-        { label: 'Total Invoiced', value: fmtZAR(totalAmount) },
-        { label: 'Payments Received', value: fmtZAR(paidAmount), tone: 'success' },
+        { label: 'Total Invoiced', value: fmtInvMoney(totalDisplay) },
+        { label: 'Payments Received', value: fmtInvMoney(paidDisplay), tone: 'success' },
       ],
       highlightLabel: 'Net Balance Outstanding',
-      highlightValue: fmtZAR(balanceDue),
+      highlightValue: fmtInvMoney(balanceDisplay),
       attachmentNames: [invoiceFilename, statementFilename],
-      calloutTitle: 'Banking Details (EFT)',
-      calloutText: `First National Bank (FNB) · Account Name: Freelance Geomatics ZA (Pty) Ltd · Account No: 62909760185 · Branch: 250655 · Reference: ${invRef}`,
+      calloutTitle: invCurrency === 'USD' ? 'Banking Details (EFT / SWIFT)' : 'Banking Details (EFT)',
+      calloutText:
+        invCurrency === 'USD'
+          ? `First National Bank (FNB) · Account Name: Freelance Geomatics ZA (Pty) Ltd · Account No: 62909760185 · Branch: 250655 · SWIFT/BIC: ${FNB_SWIFT_CODE} · Reference: ${invRef}`
+          : `First National Bank (FNB) · Account Name: Freelance Geomatics ZA (Pty) Ltd · Account No: 62909760185 · Branch: 250655 · Reference: ${invRef}`,
       footnote:
         'If payment has already been made, please disregard this notice or reply with your proof of payment so we can update your project statement.',
     });
@@ -1247,15 +1342,54 @@ export async function createAdminQuote(formData: FormData) {
     distanceKm,
   });
 
-  let firmAmount = Number(formData.get('firmAmount')) || range.mid;
+  const currency = normalizeCurrency(formData.get('currency'));
+  const exchangeRate = normalizeExchangeRate(formData.get('exchangeRate'));
+  const customItemsCurrency = normalizeCurrency(formData.get('customItemsCurrency') || currency);
+  const specialConditions = String(formData.get('specialConditions') || '').trim();
+  const isManualFirmAmount = String(formData.get('isManualFirmAmount') || '') === 'true';
+  const rawFirmDisplay = Number(formData.get('firmAmountDisplay')) || 0;
+  const rawFirmForm = Number(formData.get('firmAmount')) || 0;
+
+  let firmZar = rawFirmForm || range.mid;
+  let firmDisplay = firmZar;
+
   if (mode === 'custom' && customItems.length > 0) {
-    firmAmount = customItems.reduce((sum, item) => sum + (Number(item.total || (item.quantity * item.unitPrice)) || 0), 0);
+    const sumCustom =
+      Math.round(
+        customItems.reduce((sum, item) => sum + (Number(item.total || (item.quantity * item.unitPrice)) || 0), 0) * 100
+      ) / 100;
+    if (customItemsCurrency === 'USD') {
+      firmZar = convertToZar(sumCustom, 'USD', exchangeRate);
+      firmDisplay = currency === 'USD' ? sumCustom : firmZar;
+    } else {
+      firmZar = sumCustom;
+      firmDisplay = currency === 'USD' ? convertFromZar(sumCustom, 'USD', exchangeRate) : sumCustom;
+    }
+  } else if (currency === 'USD') {
+    if (rawFirmDisplay > 0) {
+      firmDisplay = Math.round(rawFirmDisplay * 100) / 100;
+      firmZar = isManualFirmAmount
+        ? convertToZar(firmDisplay, 'USD', exchangeRate)
+        : (rawFirmForm || range.mid);
+    } else {
+      firmZar = rawFirmForm || range.mid;
+      firmDisplay = convertFromZar(firmZar, 'USD', exchangeRate);
+    }
+  } else {
+    firmZar = rawFirmForm || range.mid;
+    firmDisplay = firmZar;
   }
 
   const leadId = randomUUID();
   const payload = {
     mode,
     customItems,
+    currency,
+    exchangeRate,
+    customItemsCurrency,
+    firmAmountDisplay: firmDisplay,
+    specialConditions,
+    isManualFirmAmount,
     areaUnknown,
     areaBucket: areaBucket ?? (areaUnknown ? area : undefined),
     access,
@@ -1265,7 +1399,7 @@ export async function createAdminQuote(formData: FormData) {
     travelAccommodationCost,
     travelCost: travelAccommodationCost,
     distanceKm,
-    firmAmount,
+    firmAmount: firmZar,
     deliverables,
   };
 
@@ -1289,8 +1423,8 @@ export async function createAdminQuote(formData: FormData) {
       complexity,
       JSON.stringify(deliverables),
       JSON.stringify(payload),
-      firmAmount,
-      formatRange(firmAmount, firmAmount),
+      firmZar,
+      formatMoney(firmDisplay, currency),
       range.fieldDays,
       range.processDays
     )
@@ -1392,7 +1526,7 @@ export async function sendQuoteEmail(id: string) {
       if (lead.company) {
         summaryRows.push({ label: 'Client / Company', value: String(lead.company) });
       }
-      const quoteTotalNum = Number(lead.quoteTotal || 0);
+      const { currency: quoteCurrency, displayTotal: quoteDisplayTotal } = resolveQuoteDisplayTotal(lead);
 
       const rendered = renderBrandedCrmEmail({
         preheader: `Formal quotation for ${projectTitle}`,
@@ -1401,8 +1535,8 @@ export async function sendQuoteEmail(id: string) {
         channelLabel: '3D Scan Metrics Quotes',
         plainBody: `Hi ${(lead.name as string) || 'there'},\n\nThank you for reaching out regarding ${projectTitle}.\n\nPlease find attached your formal quotation based on your project parameters. Feel free to reply directly with any questions or to confirm site mobilisation dates.`,
         summaryRows,
-        highlightLabel: quoteTotalNum > 0 ? 'Quoted Total' : undefined,
-        highlightValue: quoteTotalNum > 0 ? formatZarCurrency(quoteTotalNum) : undefined,
+        highlightLabel: quoteDisplayTotal > 0 ? 'Quoted Total' : undefined,
+        highlightValue: quoteDisplayTotal > 0 ? formatMoney(quoteDisplayTotal, quoteCurrency) : undefined,
         attachmentNames: [quoteFilename],
       });
 
@@ -1453,7 +1587,7 @@ export async function approveLead(id: string) {
       if (lead.company) {
         summaryRows.push({ label: 'Client / Company', value: String(lead.company) });
       }
-      const quoteTotalNum = Number(lead.quoteTotal || 0);
+      const { currency: quoteCurrency, displayTotal: quoteDisplayTotal } = resolveQuoteDisplayTotal(lead);
 
       const rendered = renderBrandedCrmEmail({
         preheader: `Formal quotation for ${projectTitle}`,
@@ -1462,8 +1596,8 @@ export async function approveLead(id: string) {
         channelLabel: '3D Scan Metrics Quotes',
         plainBody: `Hi ${(lead.name as string) || 'there'},\n\nThank you for reaching out regarding ${projectTitle}.\n\nPlease find attached your formal quotation based on the parameters from your request. We will follow up shortly to confirm availability and next steps.`,
         summaryRows,
-        highlightLabel: quoteTotalNum > 0 ? 'Quoted Total' : undefined,
-        highlightValue: quoteTotalNum > 0 ? formatZarCurrency(quoteTotalNum) : undefined,
+        highlightLabel: quoteDisplayTotal > 0 ? 'Quoted Total' : undefined,
+        highlightValue: quoteDisplayTotal > 0 ? formatMoney(quoteDisplayTotal, quoteCurrency) : undefined,
         attachmentNames: [quoteFilename],
       });
 
@@ -1540,6 +1674,12 @@ function quoteFromForm(formData: FormData) {
   const bimLevel = String(formData.get('bimLevel') || '300');
 
   const isManualFirmAmount = String(formData.get('isManualFirmAmount') || '') === 'true';
+  const currency = normalizeCurrency(formData.get('currency'));
+  const exchangeRate = normalizeExchangeRate(formData.get('exchangeRate'));
+  const customItemsCurrency = normalizeCurrency(formData.get('customItemsCurrency') || currency);
+  const specialConditions = String(formData.get('specialConditions') || '').trim();
+  const rawFirmDisplay = Number(formData.get('firmAmountDisplay')) || 0;
+  const rawFirmForm = Number(formData.get('firmAmount')) || 0;
 
   const range = calculateEstimateRange(DEFAULT_PRICING, {
     area,
@@ -1554,12 +1694,62 @@ function quoteFromForm(formData: FormData) {
     travelAccommodationCost,
   });
 
-  let firm = Number(formData.get('firmAmount')) || range.mid;
+  let firm = rawFirmForm || range.mid;
+  let firmDisplay = firm;
+
   if (mode === 'custom' && customItems.length > 0) {
-    firm = customItems.reduce((sum, item) => sum + (Number(item.total || (item.quantity * item.unitPrice)) || 0), 0);
+    const sumCustom =
+      Math.round(
+        customItems.reduce((sum, item) => sum + (Number(item.total || (item.quantity * item.unitPrice)) || 0), 0) * 100
+      ) / 100;
+    if (customItemsCurrency === 'USD') {
+      firm = convertToZar(sumCustom, 'USD', exchangeRate);
+      firmDisplay = currency === 'USD' ? sumCustom : firm;
+    } else {
+      firm = sumCustom;
+      firmDisplay = currency === 'USD' ? convertFromZar(sumCustom, 'USD', exchangeRate) : sumCustom;
+    }
+  } else if (currency === 'USD') {
+    if (rawFirmDisplay > 0) {
+      firmDisplay = Math.round(rawFirmDisplay * 100) / 100;
+      firm = isManualFirmAmount
+        ? convertToZar(firmDisplay, 'USD', exchangeRate)
+        : (rawFirmForm || range.mid);
+    } else {
+      firm = rawFirmForm || range.mid;
+      firmDisplay = convertFromZar(firm, 'USD', exchangeRate);
+    }
+  } else {
+    firm = rawFirmForm || range.mid;
+    firmDisplay = firm;
   }
 
-  return { mode, customItems, name, email, company, phone, travelAccommodationCost, area, areaUnknown, areaBucket, complexity, access, accuracy, bimLevel, systems, deliverables, range, firm, isManualFirmAmount };
+  return {
+    mode,
+    customItems,
+    name,
+    email,
+    company,
+    phone,
+    travelAccommodationCost,
+    area,
+    areaUnknown,
+    areaBucket,
+    complexity,
+    access,
+    accuracy,
+    bimLevel,
+    systems,
+    deliverables,
+    range,
+    firm,
+    firmDisplay,
+    currency,
+    exchangeRate,
+    customItemsCurrency,
+    specialConditions,
+    isManualFirmAmount,
+  };
 }
 
 async function persistLeadQuote(
@@ -1573,6 +1763,11 @@ async function persistLeadQuote(
     ...existingPayload,
     isManualFirmAmount: q.isManualFirmAmount,
     firmAmount: q.firm,
+    firmAmountDisplay: q.firmDisplay,
+    currency: q.currency,
+    exchangeRate: q.exchangeRate,
+    customItemsCurrency: q.customItemsCurrency,
+    specialConditions: q.specialConditions,
     deliverables: q.deliverables,
     systems: q.systems,
     areaUnknown: q.areaUnknown,
@@ -1606,7 +1801,11 @@ async function persistLeadQuote(
       JSON.stringify(q.deliverables),
       JSON.stringify(payload),
       q.firm,
-      originalFormatted || q.range.formatted,
+      q.currency === 'USD'
+        ? formatMoney(q.firmDisplay, 'USD')
+        : (originalFormatted && !originalFormatted.trim().toUpperCase().startsWith('USD')
+            ? originalFormatted
+            : q.range.formatted),
       q.range.fieldDays,
       q.range.processDays,
       id
@@ -1679,7 +1878,7 @@ export async function sendFormalQuote(formData: FormData) {
       if (updated.company) {
         summaryRows.push({ label: 'Client / Company', value: String(updated.company) });
       }
-      const quoteTotalNum = Number(q.firm || updated.quoteTotal || 0);
+      const { currency: quoteCurrency, displayTotal: quoteDisplayTotal } = resolveQuoteDisplayTotal(forPdf);
 
       const rendered = renderBrandedCrmEmail({
         preheader: `Formal quotation for ${projectTitle}`,
@@ -1688,8 +1887,8 @@ export async function sendFormalQuote(formData: FormData) {
         channelLabel: '3D Scan Metrics Quotes',
         plainBody: `Hi ${updated.name || 'there'},\n\nThank you for your enquiry regarding ${projectTitle}.\n\nPlease find attached your formal quotation. Reply directly to this email if you would like to confirm scope, schedule site mobilisation, or discuss any adjustments.`,
         summaryRows,
-        highlightLabel: quoteTotalNum > 0 ? 'Quoted Total' : undefined,
-        highlightValue: quoteTotalNum > 0 ? formatZarCurrency(quoteTotalNum) : undefined,
+        highlightLabel: quoteDisplayTotal > 0 ? 'Quoted Total' : undefined,
+        highlightValue: quoteDisplayTotal > 0 ? formatMoney(quoteDisplayTotal, quoteCurrency) : undefined,
         attachmentNames: [quoteFilename],
       });
 

@@ -5,6 +5,12 @@ import { Briefcase, CheckCircle2, ChevronDown, Clock, FileText, Mail, Ruler, Sen
 import { acceptQuoteAndGenerateInvoice, sendQuoteEmail, deleteLead } from '../app/actions';
 import SendEmailModal from './SendEmailModal';
 import QuoteEditor from './QuoteEditor';
+import {
+  normalizeCurrency,
+  normalizeExchangeRate,
+  convertFromZar,
+  formatMoney,
+} from '@/lib/specialConditions';
 
 type Lead = {
   id: string;
@@ -26,10 +32,6 @@ type Lead = {
   processDays?: number;
   bimLevel?: string;
 };
-
-function formatZAR(val: number) {
-  return new Intl.NumberFormat('en-ZA', { style: 'currency', currency: 'ZAR' }).format(val || 0);
-}
 
 function deliverableList(raw: unknown) {
   let list: string[] = [];
@@ -72,6 +74,14 @@ export default function QuoteCard({ lead, defaultOpen = false }: { lead: Lead; d
   const [showEmailModal, setShowEmailModal] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
+  const currency = normalizeCurrency(lead.payload?.currency);
+  const exchangeRate = normalizeExchangeRate(lead.payload?.exchangeRate);
+  const displayAmount =
+    currency === 'USD'
+      ? Number(lead.payload?.firmAmountDisplay) || convertFromZar(lead.quoteTotal, 'USD', exchangeRate)
+      : lead.quoteTotal;
+  const hasSpecialConditions = Boolean(String(lead.payload?.specialConditions || '').trim());
+
   async function handleConvertInvoice() {
     if (!confirm(`Convert quote for '${lead.project || lead.name}' to a formal invoice?`)) return;
     setConverting(true);
@@ -109,11 +119,21 @@ export default function QuoteCard({ lead, defaultOpen = false }: { lead: Lead; d
             <FileText size={20} />
           </div>
           <div>
-            <div className="flex items-center space-x-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <h3 className="font-bold text-gray-900 text-sm">{lead.project || '3D Scanning Project'}</h3>
               <span className="bg-orange-100 text-orange-800 text-[10px] font-bold px-2 py-0.5 rounded-full border border-orange-200">
                 Formal Quote Sent
               </span>
+              {currency === 'USD' && (
+                <span className="bg-indigo-100 text-indigo-800 text-[10px] font-bold px-2 py-0.5 rounded-full border border-indigo-200">
+                  USD
+                </span>
+              )}
+              {hasSpecialConditions && (
+                <span className="bg-slate-100 text-slate-700 text-[10px] font-semibold px-2 py-0.5 rounded-full border border-slate-200">
+                  Special Conditions
+                </span>
+              )}
             </div>
             <div className="text-xs text-gray-500 font-medium mt-0.5">
               Client: <span className="text-gray-900 font-semibold">{lead.name || 'Valued Client'}</span>
@@ -125,7 +145,12 @@ export default function QuoteCard({ lead, defaultOpen = false }: { lead: Lead; d
         <div className="flex items-center justify-between md:justify-end space-x-4">
           <div className="text-right">
             <div className="text-xs text-gray-500">Quoted Amount</div>
-            <div className="text-base font-bold text-orange-600">{formatZAR(lead.quoteTotal)}</div>
+            <div className="text-base font-bold text-orange-600">{formatMoney(displayAmount, currency)}</div>
+            {currency === 'USD' && (
+              <div className="text-[11px] font-medium text-gray-400">
+                ≈ {formatMoney(lead.quoteTotal, 'ZAR')}
+              </div>
+            )}
           </div>
           <ChevronDown className={`w-5 h-5 text-gray-400 transition-transform ${open ? 'rotate-180' : ''}`} />
         </div>

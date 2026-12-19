@@ -2,8 +2,36 @@
 
 import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { CheckCircle, XCircle, FileText, Send, RotateCcw, User, Calculator, ListPlus, Plus, Trash2, Save } from 'lucide-react';
-import { AREA_BUCKETS, calculateEstimateRange, DEFAULT_PRICING, formatZAR, isHighPrecisionAccuracy } from '@/lib/pricing';
+import {
+  CheckCircle,
+  XCircle,
+  FileText,
+  Send,
+  RotateCcw,
+  User,
+  Calculator,
+  ListPlus,
+  Plus,
+  Trash2,
+  Save,
+  Globe,
+  ScrollText,
+  Check,
+  X,
+} from 'lucide-react';
+import { AREA_BUCKETS, calculateEstimateRange, DEFAULT_PRICING, isHighPrecisionAccuracy } from '@/lib/pricing';
+import {
+  type QuoteCurrency,
+  FNB_SWIFT_CODE,
+  normalizeCurrency,
+  normalizeExchangeRate,
+  convertFromZar,
+  convertToZar,
+  formatMoney,
+  formatMoneyRange,
+  formatZeroLineStatus,
+  SPECIAL_CONDITION_PRESETS,
+} from '@/lib/specialConditions';
 import { rejectLead, saveLeadQuote } from '../app/actions';
 import SendEmailModal from './SendEmailModal';
 
@@ -132,7 +160,15 @@ function parseSystems(raw: unknown): string[] {
 export default function QuoteEditor({ lead, onSaveSuccess }: { lead: LeadProps; onSaveSuccess?: () => void }) {
   const router = useRouter();
   const payload = lead.payload || {};
+  const initialCurrency = normalizeCurrency(payload.currency);
+  const initialRate = normalizeExchangeRate(payload.exchangeRate);
+
   const [mode, setMode] = useState<'calculator' | 'custom'>((payload.mode as 'calculator' | 'custom') || 'calculator');
+  const [currency, setCurrency] = useState<QuoteCurrency>(initialCurrency);
+  const [exchangeRate, setExchangeRate] = useState<number>(initialRate);
+  const [exchangeRateInput, setExchangeRateInput] = useState<string>(initialRate.toFixed(2));
+  const [specialConditions, setSpecialConditions] = useState<string>(String(payload.specialConditions || ''));
+
   const [name, setName] = useState(lead.name || '');
   const [email, setEmail] = useState(lead.email || '');
   const [company, setCompany] = useState(lead.company || '');
@@ -141,14 +177,42 @@ export default function QuoteEditor({ lead, onSaveSuccess }: { lead: LeadProps; 
     Number(payload.travelAccommodationCost) || Number(payload.travelCost) || 0
   );
 
-  // Custom BoQ Line Items
-  const [customItems, setCustomItems] = useState<CustomBoqItem[]>(
-    Array.isArray(payload.customItems) && payload.customItems.length > 0
-      ? (payload.customItems as CustomBoqItem[])
-      : [
-          { id: '1', description: `3D Laser Scanning & Fieldwork Surveying: ${lead.project || 'Site Scan'}`, quantity: 1, unitPrice: Number(lead.quoteTotal || 15000), total: Number(lead.quoteTotal || 15000) }
-        ]
-  );
+  // Custom BoQ Line Items (expressed in active display currency)
+  const [customItems, setCustomItems] = useState<CustomBoqItem[]>(() => {
+    if (Array.isArray(payload.customItems) && payload.customItems.length > 0) {
+      const savedItemsCurrency = normalizeCurrency(payload.customItemsCurrency || payload.currency);
+      const rawItems = payload.customItems as CustomBoqItem[];
+      if (savedItemsCurrency === initialCurrency) {
+        return rawItems;
+      }
+      return rawItems.map((item) => {
+        const qty = Number(item.quantity) || 0;
+        const unitInZar =
+          savedItemsCurrency === 'USD'
+            ? convertToZar(item.unitPrice, 'USD', initialRate)
+            : Number(item.unitPrice) || 0;
+        const nextUnit =
+          initialCurrency === 'USD'
+            ? convertFromZar(unitInZar, 'USD', initialRate)
+            : Math.round(unitInZar * 100) / 100;
+        return {
+          ...item,
+          unitPrice: nextUnit,
+          total: Math.round(qty * nextUnit * 100) / 100,
+        };
+      });
+    }
+    const seededPrice = convertFromZar(Number(lead.quoteTotal || 15000), initialCurrency, initialRate);
+    return [
+      {
+        id: '1',
+        description: `3D Laser Scanning & Fieldwork Surveying: ${lead.project || 'Site Scan'}`,
+        quantity: 1,
+        unitPrice: seededPrice,
+        total: seededPrice,
+      },
+    ];
+  });
 
   const [area, setArea] = useState(Number(lead.area) || 0);
   const [areaUnknown, setAreaUnknown] = useState<boolean>(Boolean(payload.areaUnknown));
@@ -174,9 +238,14 @@ export default function QuoteEditor({ lead, onSaveSuccess }: { lead: LeadProps; 
   const [isManualFirmAmount, setIsManualFirmAmount] = useState<boolean>(
     Boolean(payload.isManualFirmAmount)
   );
-  const [manualFirmAmount, setManualFirmAmount] = useState<number | null>(
-    payload.isManualFirmAmount ? Number(payload.firmAmount || lead.quoteTotal) : null
-  );
+  const [manualFirmAmountDisplay, setManualFirmAmountDisplay] = useState<number | null>(() => {
+    if (!payload.isManualFirmAmount) return null;
+    const savedDisplay = Number(payload.firmAmountDisplay);
+    if (Number.isFinite(savedDisplay) && savedDisplay > 0) {
+      return savedDisplay;
+    }
+    return convertFromZar(Number(payload.firmAmount || lead.quoteTotal), initialCurrency, initialRate);
+  });
 
   const [pending, setPending] = useState<'save' | 'pdf' | 'send' | 'reject' | null>(null);
   const [showEmailModal, setShowEmailModal] = useState(false);
@@ -200,18 +269,72 @@ export default function QuoteEditor({ lead, onSaveSuccess }: { lead: LeadProps; 
     [area, areaUnknown, areaBucket, complexity, deliverables, access, accuracy, bimLevel, systems, travelAccommodationCost]
   );
 
-  // Dynamic calculation of effective firm amount:
-  // Automatically tracks range.mid unless user manually inputs a custom figure
-  const effectiveCalculatorFirmAmount = isManualFirmAmount && manualFirmAmount !== null
-    ? manualFirmAmount
-    : range.mid;
+  const safeRate = normalizeExchangeRate(exchangeRate);
+  const rangeLowDisplay = convertFromZar(range.low, currency, safeRate);
+  const rangeHighDisplay = convertFromZar(range.high, currency, safeRate);
+  const rangeMidDisplay = convertFromZar(range.mid, currency, safeRate);
 
-  const customTotal = useMemo(
-    () => customItems.reduce((acc, item) => acc + (Number(item.total) || 0), 0),
+  // Dynamic calculation of effective firm amount in active display currency & ZAR accounting base:
+  // Automatically tracks range.mid unless user manually inputs a custom figure
+  const effectiveCalculatorDisplay =
+    isManualFirmAmount && manualFirmAmountDisplay !== null ? manualFirmAmountDisplay : rangeMidDisplay;
+
+  const effectiveCalculatorZar =
+    isManualFirmAmount && manualFirmAmountDisplay !== null
+      ? convertToZar(manualFirmAmountDisplay, currency, safeRate)
+      : range.mid;
+
+  const customTotalDisplay = useMemo(
+    () => Math.round(customItems.reduce((acc, item) => acc + (Number(item.total) || 0), 0) * 100) / 100,
     [customItems]
   );
 
-  const effectiveTotal = mode === 'custom' ? customTotal : effectiveCalculatorFirmAmount;
+  const customTotalZar = convertToZar(customTotalDisplay, currency, safeRate);
+
+  const effectiveTotalDisplay = mode === 'custom' ? customTotalDisplay : effectiveCalculatorDisplay;
+  const effectiveTotalZar = mode === 'custom' ? customTotalZar : effectiveCalculatorZar;
+
+  function handleCurrencyChange(nextCurrency: QuoteCurrency) {
+    if (nextCurrency === currency) return;
+    const rate = normalizeExchangeRate(exchangeRate);
+
+    setCustomItems((prev) =>
+      prev.map((item) => {
+        const qty = Number(item.quantity) || 0;
+        const unitInZar = currency === 'USD' ? convertToZar(item.unitPrice, 'USD', rate) : Number(item.unitPrice) || 0;
+        const nextUnitPrice =
+          nextCurrency === 'USD' ? convertFromZar(unitInZar, 'USD', rate) : Math.round(unitInZar * 100) / 100;
+        return {
+          ...item,
+          unitPrice: nextUnitPrice,
+          total: Math.round(qty * nextUnitPrice * 100) / 100,
+        };
+      })
+    );
+
+    if (isManualFirmAmount && manualFirmAmountDisplay !== null) {
+      const firmInZar =
+        currency === 'USD' ? convertToZar(manualFirmAmountDisplay, 'USD', rate) : manualFirmAmountDisplay;
+      const nextFirmDisplay =
+        nextCurrency === 'USD' ? convertFromZar(firmInZar, 'USD', rate) : Math.round(firmInZar * 100) / 100;
+      setManualFirmAmountDisplay(nextFirmDisplay);
+    }
+
+    setCurrency(nextCurrency);
+  }
+
+  function toggleSpecialConditionPreset(presetText: string) {
+    setSpecialConditions((prev) => {
+      if (prev.includes(presetText)) {
+        return prev
+          .replace(presetText, '')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim();
+      }
+      const trimmed = prev.trim();
+      return trimmed ? `${trimmed}\n\n${presetText}` : presetText;
+    });
+  }
 
   function addCustomItem() {
     setCustomItems((prev) => [
@@ -239,33 +362,36 @@ export default function QuoteEditor({ lead, onSaveSuccess }: { lead: LeadProps; 
     setCustomItems((prev) => prev.filter((item) => item.id !== id));
   }
 
-  // Scaled line items matching exact PDF output
+  // Scaled line items converted to active display currency with exact rounding balance matching PDF 1-to-1
   const itemizedLines = useMemo(() => {
     const rawLines = range.breakdown.lines;
-    const targetTotal = effectiveCalculatorFirmAmount;
+    const targetDisplay = effectiveCalculatorDisplay;
     const sumRaw = rawLines.reduce((acc, l) => acc + (l.amount || 0), 0);
 
-    if (sumRaw <= 0 || Math.abs(targetTotal - sumRaw) <= 0.01) {
-      return rawLines;
+    if (sumRaw <= 0) {
+      return rawLines.map((line) => ({
+        ...line,
+        amount: convertFromZar(line.amount, currency, safeRate),
+      }));
     }
 
-    const scale = targetTotal / sumRaw;
+    const scale = targetDisplay / sumRaw;
     let runningSum = 0;
     const nonZeroCount = rawLines.filter((l) => l.amount > 0).length;
     let processedCount = 0;
 
     return rawLines.map((line) => {
-      if (line.amount === 0) return line;
+      if (line.amount === 0) return { ...line, amount: 0 };
       processedCount++;
       let scaledAmount = Math.round(line.amount * scale * 100) / 100;
-      runningSum += scaledAmount;
+      runningSum = Math.round((runningSum + scaledAmount) * 100) / 100;
       if (processedCount === nonZeroCount) {
-        const diff = Math.round((targetTotal - runningSum) * 100) / 100;
+        const diff = Math.round((targetDisplay - runningSum) * 100) / 100;
         scaledAmount = Math.round((scaledAmount + diff) * 100) / 100;
       }
       return { ...line, amount: scaledAmount };
     });
-  }, [range, effectiveCalculatorFirmAmount]);
+  }, [range, effectiveCalculatorDisplay, currency, safeRate]);
 
   const isCustomPrice = mode === 'calculator' && isManualFirmAmount;
 
@@ -280,6 +406,9 @@ export default function QuoteEditor({ lead, onSaveSuccess }: { lead: LeadProps; 
   function appendForm(fd: FormData) {
     fd.set('id', lead.id);
     fd.set('mode', mode);
+    fd.set('currency', currency);
+    fd.set('exchangeRate', String(normalizeExchangeRate(exchangeRate)));
+    fd.set('customItemsCurrency', currency);
     fd.set('customItems', JSON.stringify(mode === 'custom' ? customItems : []));
     fd.set('name', name);
     fd.set('email', email);
@@ -297,7 +426,9 @@ export default function QuoteEditor({ lead, onSaveSuccess }: { lead: LeadProps; 
     fd.set('systems', JSON.stringify(systems));
     fd.set('deliverables', JSON.stringify(deliverables));
     fd.set('isManualFirmAmount', String(isManualFirmAmount));
-    fd.set('firmAmount', String(effectiveTotal));
+    fd.set('firmAmount', String(effectiveTotalZar));
+    fd.set('firmAmountDisplay', String(effectiveTotalDisplay));
+    fd.set('specialConditions', specialConditions);
   }
 
   async function handleReviewPdf() {
@@ -341,30 +472,98 @@ export default function QuoteEditor({ lead, onSaveSuccess }: { lead: LeadProps; 
             <span>Edit Client Contact Profile</span>
           </h5>
 
-          {/* QUOTATION MODE SWITCHER TOGGLE */}
-          <div className="flex items-center p-1 bg-gray-200/80 rounded-xl text-xs font-bold w-full sm:w-auto">
-            <button
-              type="button"
-              onClick={() => setMode('calculator')}
-              className={`flex-1 sm:flex-none py-1.5 px-3 rounded-lg transition-all flex items-center justify-center space-x-1.5 cursor-pointer ${
-                mode === 'calculator' ? 'bg-white text-orange-600 shadow-2xs font-extrabold' : 'text-gray-600 hover:text-gray-900'
-              }`}
-            >
-              <Calculator className="w-3.5 h-3.5" />
-              <span>⚡ Calculator Engine</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode('custom')}
-              className={`flex-1 sm:flex-none py-1.5 px-3 rounded-lg transition-all flex items-center justify-center space-x-1.5 cursor-pointer ${
-                mode === 'custom' ? 'bg-slate-900 text-white shadow-2xs font-extrabold' : 'text-gray-600 hover:text-gray-900'
-              }`}
-            >
-              <ListPlus className="w-3.5 h-3.5" />
-              <span>📋 Custom BoQ Items</span>
-            </button>
+          {/* QUOTATION MODE & CURRENCY SWITCHER TOGGLES */}
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <div className="flex items-center p-1 bg-indigo-50 border border-indigo-200/80 rounded-xl text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => handleCurrencyChange('ZAR')}
+                className={`py-1.5 px-2.5 rounded-lg transition-all cursor-pointer ${
+                  currency === 'ZAR'
+                    ? 'bg-white text-slate-900 shadow-2xs font-extrabold'
+                    : 'text-indigo-700/75 hover:text-indigo-900'
+                }`}
+              >
+                ZAR (R)
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCurrencyChange('USD')}
+                className={`py-1.5 px-2.5 rounded-lg transition-all cursor-pointer flex items-center space-x-1 ${
+                  currency === 'USD'
+                    ? 'bg-indigo-600 text-white shadow-2xs font-extrabold'
+                    : 'text-indigo-700/75 hover:text-indigo-900'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" />
+                <span>USD ($)</span>
+              </button>
+            </div>
+
+            <div className="flex items-center p-1 bg-gray-200/80 rounded-xl text-xs font-bold flex-1 sm:flex-none">
+              <button
+                type="button"
+                onClick={() => setMode('calculator')}
+                className={`flex-1 sm:flex-none py-1.5 px-3 rounded-lg transition-all flex items-center justify-center space-x-1.5 cursor-pointer ${
+                  mode === 'calculator' ? 'bg-white text-orange-600 shadow-2xs font-extrabold' : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                <Calculator className="w-3.5 h-3.5" />
+                <span>⚡ Calculator Engine</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('custom')}
+                className={`flex-1 sm:flex-none py-1.5 px-3 rounded-lg transition-all flex items-center justify-center space-x-1.5 cursor-pointer ${
+                  mode === 'custom' ? 'bg-slate-900 text-white shadow-2xs font-extrabold' : 'text-gray-600 hover:text-gray-900'
+                }`}
+              >
+                <ListPlus className="w-3.5 h-3.5" />
+                <span>📋 Custom BoQ Items</span>
+              </button>
+            </div>
           </div>
         </div>
+
+        {/* USD EXCHANGE RATE & SWIFT BAR */}
+        {currency === 'USD' && (
+          <div className="px-3 py-2 bg-indigo-50/80 border border-indigo-200 rounded-lg flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="text-xs font-bold text-indigo-950 flex items-center space-x-1.5">
+                <Globe className="w-3.5 h-3.5 text-indigo-600" />
+                <span>Exchange Rate (R / USD)</span>
+              </label>
+              <div className="relative flex items-center">
+                <span className="absolute left-2 text-xs font-bold text-indigo-500">R</span>
+                <input
+                  type="number"
+                  step="0.05"
+                  min="0.01"
+                  value={exchangeRateInput}
+                  onChange={(e) => {
+                    setExchangeRateInput(e.target.value);
+                    const parsed = Number(e.target.value);
+                    if (Number.isFinite(parsed) && parsed > 0) {
+                      setExchangeRate(parsed);
+                    }
+                  }}
+                  onBlur={() => {
+                    const normalized = normalizeExchangeRate(exchangeRateInput);
+                    setExchangeRate(normalized);
+                    setExchangeRateInput(normalized.toFixed(2));
+                  }}
+                  className="w-24 border border-indigo-300 rounded-lg pl-5 pr-2 py-1 text-xs font-bold text-indigo-950 bg-white focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+              <span className="text-[11px] text-indigo-700">
+                Accounting stores ZAR equivalent ({formatMoney(effectiveTotalZar, 'ZAR')})
+              </span>
+            </div>
+            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white text-indigo-800 border border-indigo-200">
+              SWIFT: {FNB_SWIFT_CODE} · Non-VAT
+            </span>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
           <div>
@@ -509,7 +708,13 @@ export default function QuoteEditor({ lead, onSaveSuccess }: { lead: LeadProps; 
 
             <label className="block text-xs font-medium text-gray-600 mt-3">
               Travel & Accommodation Cost (ZAR)
-              <span className="text-[11px] text-gray-400 font-normal ml-1">(Bundled travel & site lodging surcharge, 0 for local)</span>
+              <span className="text-[11px] text-gray-400 font-normal ml-1">
+                (Bundled travel & site lodging surcharge, 0 for local
+                {currency === 'USD' && travelAccommodationCost > 0
+                  ? ` · ≈ ${formatMoney(convertFromZar(travelAccommodationCost, 'USD', safeRate), 'USD')}`
+                  : ''}
+                )
+              </span>
               <input
                 type="number"
                 step="100"
@@ -578,15 +783,26 @@ export default function QuoteEditor({ lead, onSaveSuccess }: { lead: LeadProps; 
             )}
 
             <div className="mt-4 text-xs text-gray-500 space-y-1 p-4 bg-white rounded-lg border border-gray-100 shadow-xs">
-              <p className="font-bold text-orange-600 uppercase tracking-wider text-[11px]">Live Re-calculated Scope Range</p>
-              <p className="text-xl font-bold text-gray-900">{range.formatted}</p>
-              <p>Calculated Mid: {formatZAR(range.mid)} · Field {range.fieldDays}d · Process {range.processDays}d</p>
+              <p className="font-bold text-orange-600 uppercase tracking-wider text-[11px]">
+                Live Re-calculated Scope Range ({currency})
+              </p>
+              <p className="text-xl font-bold text-gray-900">
+                {formatMoneyRange(rangeLowDisplay, rangeHighDisplay, currency)}
+              </p>
+              <p>
+                Calculated Mid: {formatMoney(rangeMidDisplay, currency)} · Field {range.fieldDays}d · Process {range.processDays}d
+              </p>
+              {currency === 'USD' && (
+                <p className="text-[11px] text-indigo-600 font-medium">
+                  ≈ {formatMoney(effectiveTotalZar, 'ZAR')} @ R {safeRate.toFixed(2)}/USD
+                </p>
+              )}
             </div>
 
             <div className="mt-3">
               <div className="flex items-center justify-between">
                 <label className="block text-xs font-medium text-gray-600">
-                  Firm Invoice Amount (ZAR)
+                  Firm Quote Amount ({currency})
                   {!isManualFirmAmount && (
                     <span className="text-[11px] text-emerald-600 font-semibold ml-1.5">(Auto-populating Baseline Midpoint)</span>
                   )}
@@ -596,12 +812,12 @@ export default function QuoteEditor({ lead, onSaveSuccess }: { lead: LeadProps; 
                     type="button"
                     onClick={() => {
                       setIsManualFirmAmount(false);
-                      setManualFirmAmount(null);
+                      setManualFirmAmountDisplay(null);
                     }}
                     className="text-xs text-orange-600 hover:text-orange-700 font-bold flex items-center space-x-1 cursor-pointer transition-colors"
                   >
                     <RotateCcw className="w-3 h-3" />
-                    <span>Revert to Auto Baseline ({formatZAR(range.mid)})</span>
+                    <span>Revert to Auto Baseline ({formatMoney(rangeMidDisplay, currency)})</span>
                   </button>
                 )}
               </div>
@@ -609,13 +825,18 @@ export default function QuoteEditor({ lead, onSaveSuccess }: { lead: LeadProps; 
                 type="number"
                 step="0.01"
                 className="mt-1 w-full border rounded-lg px-3 py-3 md:py-2 text-base md:text-sm font-semibold bg-white focus:ring-2 focus:ring-orange-500"
-                value={effectiveCalculatorFirmAmount}
+                value={effectiveCalculatorDisplay}
                 onChange={(e) => {
                   const val = Number(e.target.value);
                   setIsManualFirmAmount(true);
-                  setManualFirmAmount(val);
+                  setManualFirmAmountDisplay(val);
                 }}
               />
+              {currency === 'USD' && (
+                <p className="text-[11px] text-gray-500 mt-1">
+                  ≈ {formatMoney(effectiveCalculatorZar, 'ZAR')} @ R {safeRate.toFixed(2)}/USD
+                </p>
+              )}
             </div>
           </div>
         </div>
@@ -676,7 +897,9 @@ export default function QuoteEditor({ lead, onSaveSuccess }: { lead: LeadProps; 
                     />
                   </div>
                   <div>
-                    <label className="block text-[10px] font-semibold text-gray-600 mb-0.5">Unit Price (ZAR)</label>
+                    <label className="block text-[10px] font-semibold text-gray-600 mb-0.5">
+                      Unit Price ({currency})
+                    </label>
                     <input
                       type="number"
                       step="0.01"
@@ -686,9 +909,11 @@ export default function QuoteEditor({ lead, onSaveSuccess }: { lead: LeadProps; 
                     />
                   </div>
                   <div>
-                    <label className="block text-[10px] font-semibold text-gray-600 mb-0.5">Line Total</label>
+                    <label className="block text-[10px] font-semibold text-gray-600 mb-0.5">
+                      Total ({currency})
+                    </label>
                     <div className="border border-slate-200 bg-slate-100 rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-900 truncate">
-                      {formatZAR(item.total)}
+                      {formatMoney(item.total, currency)}
                     </div>
                   </div>
                 </div>
@@ -698,13 +923,65 @@ export default function QuoteEditor({ lead, onSaveSuccess }: { lead: LeadProps; 
         </div>
       )}
 
+      {/* PROJECT-SPECIFIC SPECIAL CONDITIONS CARD (SECTION 11 — OPTIONAL) */}
+      <div className="mt-4 p-4 bg-slate-50/80 border border-slate-200 rounded-xl space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center space-x-1.5">
+            <ScrollText className="w-4 h-4 text-orange-600 shrink-0" />
+            <h5 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+              Project-Specific Special Conditions (Section 11 — Optional)
+            </h5>
+          </div>
+          {specialConditions.trim().length > 0 && (
+            <button
+              type="button"
+              onClick={() => setSpecialConditions('')}
+              className="text-[11px] font-bold text-rose-600 hover:text-rose-700 inline-flex items-center space-x-1 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>Clear</span>
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {SPECIAL_CONDITION_PRESETS.map((preset) => {
+            const isActive = specialConditions.includes(preset.text);
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                title={preset.shortDesc}
+                onClick={() => toggleSpecialConditionPreset(preset.text)}
+                className={`text-[11px] font-bold px-2.5 py-1 rounded-full border transition-all inline-flex items-center space-x-1 cursor-pointer ${
+                  isActive
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300 shadow-2xs'
+                    : 'bg-white text-slate-700 border-slate-300 hover:border-orange-400 hover:text-orange-700'
+                }`}
+              >
+                {isActive ? <Check className="w-3 h-3 text-emerald-600" /> : <span>+</span>}
+                <span>{preset.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <textarea
+          rows={4}
+          value={specialConditions}
+          onChange={(e) => setSpecialConditions(e.target.value)}
+          placeholder="Optional project-specific clauses (e.g. client-covered SADC travel, DGDA customs clearance, plant LOD 300 exclusions, standby rate). Printed as Section 11 above the Signature Block on the Quote PDF."
+          className="w-full border border-gray-300 rounded-lg px-3 py-2 text-xs bg-white text-gray-800 focus:ring-2 focus:ring-orange-500"
+        />
+      </div>
+
       {/* LIVE ITEMIZED SCOPE BREAKDOWN TABLE */}
       <div className="mt-4 border border-gray-200 rounded-xl overflow-hidden bg-white shadow-2xs">
         <div className="bg-slate-900 text-white px-4 py-2.5 flex items-center justify-between text-xs font-bold">
           <span>{mode === 'custom' ? 'Rendered BoQ PDF Table' : 'Itemised Technical Scope Breakdown (Live Rendered PDF Table)'}</span>
           {mode === 'calculator' && isCustomPrice && (
             <span className="text-[11px] font-normal text-orange-400">
-              ⚡ Scaled to match set Grand Total ({formatZAR(effectiveCalculatorFirmAmount)})
+              ⚡ Scaled to match set Grand Total ({formatMoney(effectiveCalculatorDisplay, currency)})
             </span>
           )}
         </div>
@@ -713,7 +990,9 @@ export default function QuoteEditor({ lead, onSaveSuccess }: { lead: LeadProps; 
             customItems.map((line, idx) => (
               <div key={idx} className="px-4 py-2 flex items-center justify-between">
                 <span className="text-gray-700 font-medium">{line.quantity}× {line.description || 'Custom Scope Item'}</span>
-                <span className="font-bold text-gray-900">{formatZAR(line.total)}</span>
+                <span className={line.total === 0 ? 'font-medium text-gray-500' : 'font-bold text-gray-900'}>
+                  {line.total === 0 ? formatZeroLineStatus(line.description) : formatMoney(line.total, currency)}
+                </span>
               </div>
             ))
           ) : (
@@ -721,16 +1000,22 @@ export default function QuoteEditor({ lead, onSaveSuccess }: { lead: LeadProps; 
               <div key={idx} className={`px-4 py-2 flex items-center justify-between ${idx % 2 === 1 ? 'bg-slate-50/50' : ''}`}>
                 <span className="text-gray-700 font-medium">{line.label}</span>
                 <span className={line.amount === 0 ? 'font-medium text-gray-500' : 'font-bold text-gray-900'}>
-                  {line.amount === 0 ? 'Included' : formatZAR(line.amount)}
+                  {line.amount === 0 ? 'Included' : formatMoney(line.amount, currency)}
                 </span>
               </div>
             ))
           )}
         </div>
         <div className="bg-orange-600 text-white px-4 py-2.5 flex items-center justify-between font-bold text-sm">
-          <span>Grand Total Quote Amount</span>
-          <span>{formatZAR(effectiveTotal)}</span>
+          <span>Grand Total Quote Amount ({currency})</span>
+          <span>{formatMoney(effectiveTotalDisplay, currency)}</span>
         </div>
+        {currency === 'USD' && (
+          <div className="bg-slate-50 border-t border-gray-100 px-4 py-1.5 flex items-center justify-between text-[11px] text-slate-600 font-medium">
+            <span>ZAR Accounting Equivalent @ R {safeRate.toFixed(2)}/USD</span>
+            <span className="font-bold text-slate-800">≈ {formatMoney(effectiveTotalZar, 'ZAR')}</span>
+          </div>
+        )}
       </div>
 
       <div className="flex flex-col sm:flex-row gap-2 pt-2">

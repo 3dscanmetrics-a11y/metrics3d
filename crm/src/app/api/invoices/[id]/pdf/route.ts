@@ -1,7 +1,8 @@
 import { getDb } from '@/lib/db';
 import { generateTaxInvoicePDF } from '@/lib/pdf';
 import { mapLead } from '@/lib/map';
-import { getLeadBreakdownItems } from '@/lib/financials';
+import { getLeadBreakdownItems, resolveLeadPricingInputs } from '@/lib/financials';
+import { DEFAULT_USD_RATE } from '@/lib/specialConditions';
 import { NextRequest } from 'next/server';
 
 export async function GET(
@@ -62,6 +63,17 @@ export async function GET(
         .first<Record<string, unknown>>();
     }
 
+    const resolvedLead = lead ? resolveLeadPricingInputs(lead) : null;
+    const invAmountZar = Number(invoice.amount || 0);
+    const amountDisplay =
+      resolvedLead &&
+      resolvedLead.currency === 'USD' &&
+      resolvedLead.firmAmountDisplay &&
+      resolvedLead.firmAmountDisplay > 0 &&
+      Math.abs(invAmountZar - Number(lead?.quoteTotal || 0)) < 1
+        ? resolvedLead.firmAmountDisplay
+        : undefined;
+
     const fullInvoice = {
       ...invoice,
       clientCompany: client?.company || lead?.company || '',
@@ -72,6 +84,9 @@ export async function GET(
       clientAddress: [client?.billingStreet || client?.billing_street, client?.billingCity || client?.billing_city, client?.billingPostalCode || client?.billing_postal_code].filter(Boolean).join(', ') || (lead?.payload as any)?.siteLocation || '',
       clientVat: client?.vatNumber || client?.vat_number || client?.taxNumber || client?.tax_number || '',
       clientReg: client?.registrationNumber || client?.registration_number || '',
+      currency: resolvedLead?.currency ?? 'ZAR',
+      exchangeRate: resolvedLead?.exchangeRate ?? DEFAULT_USD_RATE,
+      amountDisplay,
       items,
     };
 

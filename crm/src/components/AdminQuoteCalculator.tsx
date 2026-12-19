@@ -16,13 +16,26 @@ import {
   Plus,
   Trash2,
   ListPlus,
+  Globe,
+  ScrollText,
+  X,
 } from 'lucide-react';
 import {
   calculateEstimateRange,
   DEFAULT_PRICING,
-  formatRange,
-  calculateTravelCost,
 } from '@/lib/pricing';
+import {
+  type QuoteCurrency,
+  DEFAULT_USD_RATE,
+  FNB_SWIFT_CODE,
+  normalizeExchangeRate,
+  convertFromZar,
+  convertToZar,
+  formatMoney,
+  formatMoneyRange,
+  formatZeroLineStatus,
+  SPECIAL_CONDITION_PRESETS,
+} from '@/lib/specialConditions';
 import { createAdminQuote, sendQuoteEmail } from '../app/actions';
 import { ClientRecord } from './ClientManagement';
 import SendEmailModal from './SendEmailModal';
@@ -60,6 +73,10 @@ type CustomBoqItem = {
 
 export default function AdminQuoteCalculator({ clients }: { clients: ClientRecord[] }) {
   const [mode, setMode] = useState<'calculator' | 'custom'>('calculator');
+  const [currency, setCurrency] = useState<QuoteCurrency>('ZAR');
+  const [exchangeRate, setExchangeRate] = useState<number>(DEFAULT_USD_RATE);
+  const [exchangeRateInput, setExchangeRateInput] = useState<string>(DEFAULT_USD_RATE.toFixed(2));
+  const [specialConditions, setSpecialConditions] = useState<string>('');
   const [selectedClient, setSelectedClient] = useState<string>('');
   const [name, setName] = useState('');
   const [company, setCompany] = useState('');
@@ -115,20 +132,76 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
   );
 
   const [isManualFirmAmount, setIsManualFirmAmount] = useState<boolean>(false);
-  const [manualFirmAmount, setManualFirmAmount] = useState<number | null>(null);
+  const [manualFirmAmountDisplay, setManualFirmAmountDisplay] = useState<number | null>(null);
 
-  // Dynamic calculation of effective firm amount:
+  const safeRate = normalizeExchangeRate(exchangeRate);
+  const rangeLowDisplay = convertFromZar(range.low, currency, safeRate);
+  const rangeHighDisplay = convertFromZar(range.high, currency, safeRate);
+  const rangeMidDisplay = convertFromZar(range.mid, currency, safeRate);
+
+  // Dynamic calculation of effective firm amount in active display currency & ZAR accounting base:
   // Automatically tracks range.mid unless user manually inputs a custom figure
-  const effectiveCalculatorFirmAmount = isManualFirmAmount && manualFirmAmount !== null
-    ? manualFirmAmount
-    : range.mid;
+  const effectiveCalculatorDisplay =
+    isManualFirmAmount && manualFirmAmountDisplay !== null ? manualFirmAmountDisplay : rangeMidDisplay;
 
-  const customTotal = useMemo(
-    () => customItems.reduce((acc, item) => acc + (Number(item.total) || 0), 0),
+  const effectiveCalculatorZar =
+    isManualFirmAmount && manualFirmAmountDisplay !== null
+      ? convertToZar(manualFirmAmountDisplay, currency, safeRate)
+      : range.mid;
+
+  const customTotalDisplay = useMemo(
+    () => Math.round(customItems.reduce((acc, item) => acc + (Number(item.total) || 0), 0) * 100) / 100,
     [customItems]
   );
 
-  const effectiveTotal = mode === 'custom' ? customTotal : effectiveCalculatorFirmAmount;
+  const customTotalZar = convertToZar(customTotalDisplay, currency, safeRate);
+
+  const effectiveTotalDisplay = mode === 'custom' ? customTotalDisplay : effectiveCalculatorDisplay;
+  const effectiveTotalZar = mode === 'custom' ? customTotalZar : effectiveCalculatorZar;
+
+  function handleCurrencyChange(nextCurrency: QuoteCurrency) {
+    if (nextCurrency === currency) return;
+    const rate = normalizeExchangeRate(exchangeRate);
+
+    // Convert Custom BoQ line items between ZAR and USD so numbers stay coherent
+    setCustomItems((prev) =>
+      prev.map((item) => {
+        const qty = Number(item.quantity) || 0;
+        const unitInZar = currency === 'USD' ? convertToZar(item.unitPrice, 'USD', rate) : Number(item.unitPrice) || 0;
+        const nextUnitPrice =
+          nextCurrency === 'USD' ? convertFromZar(unitInZar, 'USD', rate) : Math.round(unitInZar * 100) / 100;
+        return {
+          ...item,
+          unitPrice: nextUnitPrice,
+          total: Math.round(qty * nextUnitPrice * 100) / 100,
+        };
+      })
+    );
+
+    // Convert manual firm quote amount into the newly selected currency
+    if (isManualFirmAmount && manualFirmAmountDisplay !== null) {
+      const firmInZar =
+        currency === 'USD' ? convertToZar(manualFirmAmountDisplay, 'USD', rate) : manualFirmAmountDisplay;
+      const nextFirmDisplay =
+        nextCurrency === 'USD' ? convertFromZar(firmInZar, 'USD', rate) : Math.round(firmInZar * 100) / 100;
+      setManualFirmAmountDisplay(nextFirmDisplay);
+    }
+
+    setCurrency(nextCurrency);
+  }
+
+  function toggleSpecialConditionPreset(presetText: string) {
+    setSpecialConditions((prev) => {
+      if (prev.includes(presetText)) {
+        return prev
+          .replace(presetText, '')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim();
+      }
+      const trimmed = prev.trim();
+      return trimmed ? `${trimmed}\n\n${presetText}` : presetText;
+    });
+  }
 
   function handleClientSelect(clientId: string) {
     setSelectedClient(clientId);
@@ -180,42 +253,45 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
     setCustomItems((prev) => prev.filter((item) => item.id !== id));
   }
 
-  // Scaled line items matching exact PDF output
+  // Scaled line items converted to active display currency with exact rounding balance matching PDF 1-to-1
   const itemizedLines = useMemo(() => {
     const rawLines = range.breakdown.lines;
-    const targetTotal = effectiveCalculatorFirmAmount;
+    const targetDisplay = effectiveCalculatorDisplay;
     const sumRaw = rawLines.reduce((acc, l) => acc + (l.amount || 0), 0);
 
-    if (sumRaw <= 0 || Math.abs(targetTotal - sumRaw) <= 0.01) {
-      return rawLines;
+    if (sumRaw <= 0) {
+      return rawLines.map((line) => ({
+        ...line,
+        amount: convertFromZar(line.amount, currency, safeRate),
+      }));
     }
 
-    const scale = targetTotal / sumRaw;
+    const scale = targetDisplay / sumRaw;
     let runningSum = 0;
     const nonZeroCount = rawLines.filter((l) => l.amount > 0).length;
     let processedCount = 0;
 
     return rawLines.map((line) => {
-      if (line.amount === 0) return line;
+      if (line.amount === 0) return { ...line, amount: 0 };
       processedCount++;
       let scaledAmount = Math.round(line.amount * scale * 100) / 100;
-      runningSum += scaledAmount;
+      runningSum = Math.round((runningSum + scaledAmount) * 100) / 100;
       if (processedCount === nonZeroCount) {
-        const diff = Math.round((targetTotal - runningSum) * 100) / 100;
+        const diff = Math.round((targetDisplay - runningSum) * 100) / 100;
         scaledAmount = Math.round((scaledAmount + diff) * 100) / 100;
       }
       return { ...line, amount: scaledAmount };
     });
-  }, [range, effectiveCalculatorFirmAmount]);
+  }, [range, effectiveCalculatorDisplay, currency, safeRate]);
 
   const isCustomPrice = mode === 'calculator' && isManualFirmAmount;
-
-  const formatZAR = (val: number) =>
-    new Intl.NumberFormat('en-ZA', { style: 'currency', currency: 'ZAR' }).format(val || 0);
 
   function appendFormData(): FormData {
     const formData = new FormData();
     formData.append('mode', mode);
+    formData.append('currency', currency);
+    formData.append('exchangeRate', String(normalizeExchangeRate(exchangeRate)));
+    formData.append('customItemsCurrency', currency);
     formData.append('customItems', JSON.stringify(mode === 'custom' ? customItems : []));
     formData.append('name', name);
     formData.append('company', company);
@@ -233,7 +309,9 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
     formData.append('travelCost', String(travelAccommodationCost));
     formData.append('deliverables', JSON.stringify(deliverablesArray));
     formData.append('isManualFirmAmount', String(isManualFirmAmount));
-    formData.append('firmAmount', String(effectiveTotal));
+    formData.append('firmAmount', String(effectiveTotalZar));
+    formData.append('firmAmountDisplay', String(effectiveTotalDisplay));
+    formData.append('specialConditions', specialConditions);
     formData.append('notes', notes);
     return formData;
   }
@@ -310,30 +388,99 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
           </div>
         </div>
 
-        {/* QUOTATION MODE SWITCHER TOGGLE */}
-        <div className="flex items-center p-1 bg-gray-100 rounded-xl text-xs font-bold w-full sm:w-auto shrink-0">
-          <button
-            type="button"
-            onClick={() => setMode('calculator')}
-            className={`flex-1 sm:flex-none py-2 px-3.5 rounded-lg transition-all flex items-center justify-center space-x-1.5 cursor-pointer ${
-              mode === 'calculator' ? 'bg-white text-orange-600 shadow-2xs font-extrabold' : 'text-gray-500 hover:text-gray-900'
-            }`}
-          >
-            <Calculator className="w-3.5 h-3.5" />
-            <span>⚡ Calculator Engine</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('custom')}
-            className={`flex-1 sm:flex-none py-2 px-3.5 rounded-lg transition-all flex items-center justify-center space-x-1.5 cursor-pointer ${
-              mode === 'custom' ? 'bg-slate-900 text-white shadow-2xs font-extrabold' : 'text-gray-500 hover:text-gray-900'
-            }`}
-          >
-            <ListPlus className="w-3.5 h-3.5" />
-            <span>📋 Custom Bill of Quantities (BoQ)</span>
-          </button>
+        {/* QUOTATION MODE & CURRENCY SWITCHER CONTROLS */}
+        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto shrink-0">
+          {/* ZAR <-> USD CURRENCY TOGGLE */}
+          <div className="flex items-center p-1 bg-indigo-50 border border-indigo-200/80 rounded-xl text-xs font-bold">
+            <button
+              type="button"
+              onClick={() => handleCurrencyChange('ZAR')}
+              className={`py-2 px-3 rounded-lg transition-all cursor-pointer ${
+                currency === 'ZAR'
+                  ? 'bg-white text-slate-900 shadow-2xs font-extrabold'
+                  : 'text-indigo-700/75 hover:text-indigo-900'
+              }`}
+            >
+              ZAR (R)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleCurrencyChange('USD')}
+              className={`py-2 px-3 rounded-lg transition-all cursor-pointer flex items-center space-x-1 ${
+                currency === 'USD'
+                  ? 'bg-indigo-600 text-white shadow-2xs font-extrabold'
+                  : 'text-indigo-700/75 hover:text-indigo-900'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>USD ($)</span>
+            </button>
+          </div>
+
+          <div className="flex items-center p-1 bg-gray-100 rounded-xl text-xs font-bold flex-1 sm:flex-none">
+            <button
+              type="button"
+              onClick={() => setMode('calculator')}
+              className={`flex-1 sm:flex-none py-2 px-3.5 rounded-lg transition-all flex items-center justify-center space-x-1.5 cursor-pointer ${
+                mode === 'calculator' ? 'bg-white text-orange-600 shadow-2xs font-extrabold' : 'text-gray-500 hover:text-gray-900'
+              }`}
+            >
+              <Calculator className="w-3.5 h-3.5" />
+              <span>⚡ Calculator Engine</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('custom')}
+              className={`flex-1 sm:flex-none py-2 px-3.5 rounded-lg transition-all flex items-center justify-center space-x-1.5 cursor-pointer ${
+                mode === 'custom' ? 'bg-slate-900 text-white shadow-2xs font-extrabold' : 'text-gray-500 hover:text-gray-900'
+              }`}
+            >
+              <ListPlus className="w-3.5 h-3.5" />
+              <span>📋 Custom Bill of Quantities (BoQ)</span>
+            </button>
+          </div>
         </div>
       </div>
+
+      {/* USD EXCHANGE RATE & SWIFT BAR */}
+      {currency === 'USD' && (
+        <div className="mb-5 px-3.5 py-2.5 bg-indigo-50/70 border border-indigo-200 rounded-xl flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <label className="text-xs font-bold text-indigo-950 flex items-center space-x-1.5">
+              <Globe className="w-3.5 h-3.5 text-indigo-600" />
+              <span>Exchange Rate (R / USD)</span>
+            </label>
+            <div className="relative flex items-center">
+              <span className="absolute left-2.5 text-xs font-bold text-indigo-500">R</span>
+              <input
+                type="number"
+                step="0.05"
+                min="0.01"
+                value={exchangeRateInput}
+                onChange={(e) => {
+                  setExchangeRateInput(e.target.value);
+                  const parsed = Number(e.target.value);
+                  if (Number.isFinite(parsed) && parsed > 0) {
+                    setExchangeRate(parsed);
+                  }
+                }}
+                onBlur={() => {
+                  const normalized = normalizeExchangeRate(exchangeRateInput);
+                  setExchangeRate(normalized);
+                  setExchangeRateInput(normalized.toFixed(2));
+                }}
+                className="w-28 border border-indigo-300 rounded-lg pl-6 pr-2.5 py-1.5 text-xs font-bold text-indigo-950 bg-white focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+            <span className="text-[11px] text-indigo-700 font-medium">
+              Quote renders in USD; D1 accounting stores ZAR equivalent.
+            </span>
+          </div>
+          <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold bg-white text-indigo-800 border border-indigo-200 shadow-2xs">
+            SWIFT: {FNB_SWIFT_CODE} · Non-VAT
+          </span>
+        </div>
+      )}
 
       {message && (
         <div className="mb-4 p-4 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center justify-between text-sm text-emerald-800">
@@ -425,28 +572,34 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
             />
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1 flex items-center justify-between">
-              <span>Travel & Accommodation Cost</span>
-              <span className="text-[10px] text-gray-500 font-normal">Direct ZAR Input</span>
-            </label>
-            <div className="relative">
-              <span className="absolute left-3 top-2 text-xs text-gray-500 font-bold">R</span>
-              <input
-                type="number"
-                step="100"
-                value={travelAccommodationCost}
-                onChange={(e) => setTravelAccommodationCost(Number(e.target.value))}
-                placeholder="0"
-                className="w-full border border-gray-300 rounded-lg pl-7 pr-3 py-2 text-xs font-bold text-gray-900 focus:ring-2 focus:ring-orange-500"
-              />
+          {mode === 'calculator' && (
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1 flex items-center justify-between">
+                <span>Travel & Accommodation Cost</span>
+                <span className="text-[10px] text-gray-500 font-normal">Direct ZAR Input</span>
+              </label>
+              <div className="relative">
+                <span className="absolute left-3 top-2 text-xs text-gray-500 font-bold">R</span>
+                <input
+                  type="number"
+                  step="100"
+                  value={travelAccommodationCost}
+                  onChange={(e) => setTravelAccommodationCost(Number(e.target.value))}
+                  placeholder="0"
+                  className="w-full border border-gray-300 rounded-lg pl-7 pr-3 py-2 text-xs font-bold text-gray-900 focus:ring-2 focus:ring-orange-500"
+                />
+              </div>
+              <p className="text-[10px] text-gray-400 mt-1">
+                {travelAccommodationCost === 0
+                  ? '✓ Local Gauteng / JHB site (Included)'
+                  : `+${formatMoney(travelAccommodationCost, 'ZAR')}${
+                      currency === 'USD'
+                        ? ` (≈ ${formatMoney(convertFromZar(travelAccommodationCost, 'USD', safeRate), 'USD')})`
+                        : ''
+                    } bundled travel & site accommodation surcharge`}
+              </p>
             </div>
-            <p className="text-[10px] text-gray-400 mt-1">
-              {travelAccommodationCost === 0
-                ? '✓ Local Gauteng / JHB site (Included)'
-                : `+${formatZAR(travelAccommodationCost)} bundled travel & site accommodation surcharge`}
-            </p>
-          </div>
+          )}
         </div>
 
         {/* Middle Column: Calculator Parameters OR Custom BoQ Editor */}
@@ -701,7 +854,9 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
                         />
                       </div>
                       <div>
-                        <label className="block text-[10px] font-semibold text-gray-600 mb-0.5">Unit Price (ZAR)</label>
+                        <label className="block text-[10px] font-semibold text-gray-600 mb-0.5">
+                          Unit Price ({currency})
+                        </label>
                         <input
                           type="number"
                           step="0.01"
@@ -711,9 +866,11 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
                         />
                       </div>
                       <div>
-                        <label className="block text-[10px] font-semibold text-gray-600 mb-0.5">Line Total</label>
+                        <label className="block text-[10px] font-semibold text-gray-600 mb-0.5">
+                          Total ({currency})
+                        </label>
                         <div className="border border-slate-200 bg-slate-100 rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-900 truncate">
-                          {formatZAR(item.total)}
+                          {formatMoney(item.total, currency)}
                         </div>
                       </div>
                     </div>
@@ -744,10 +901,15 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
 
             {mode === 'calculator' ? (
               <div className="bg-gray-900 text-white rounded-xl p-4 mb-4 shadow-md">
-                <div className="text-xs text-gray-400 mb-1">Calculated Estimate Range (ZAR)</div>
-                <div className="text-2xl font-bold text-orange-400 mb-2">
-                  {formatRange(range.low, range.high)}
+                <div className="text-xs text-gray-400 mb-1">Calculated Estimate Range ({currency})</div>
+                <div className="text-xl font-bold text-orange-400 mb-1">
+                  {formatMoneyRange(rangeLowDisplay, rangeHighDisplay, currency)}
                 </div>
+                {currency === 'USD' && (
+                  <div className="text-[11px] text-indigo-300 mb-2">
+                    ≈ {formatMoney(effectiveTotalZar, 'ZAR')} @ R {safeRate.toFixed(2)}/USD
+                  </div>
+                )}
                 <div className="space-y-1 text-xs text-gray-300 border-t border-gray-800 pt-2">
                   <div className="flex justify-between">
                     <span>Fieldwork Time:</span>
@@ -759,28 +921,91 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
                   </div>
                   <div className="flex justify-between text-amber-300">
                     <span>Travel & Accommodation:</span>
-                    <span>{travelAccommodationCost === 0 ? 'Included' : `+${formatZAR(travelAccommodationCost)}`}</span>
+                    <span>
+                      {travelAccommodationCost === 0
+                        ? 'Included'
+                        : `+${formatMoney(convertFromZar(travelAccommodationCost, currency, safeRate), currency)}`}
+                    </span>
                   </div>
                 </div>
               </div>
             ) : (
               <div className="bg-slate-900 text-white rounded-xl p-4 mb-4 shadow-md">
-                <div className="text-xs text-slate-400 mb-1">Custom Bill of Quantities Subtotal</div>
+                <div className="text-xs text-slate-400 mb-1">Custom Bill of Quantities Subtotal ({currency})</div>
                 <div className="text-3xl font-extrabold text-emerald-400 mb-1">
-                  {formatZAR(customTotal)}
+                  {formatMoney(customTotalDisplay, currency)}
                 </div>
+                {currency === 'USD' && (
+                  <div className="text-[11px] text-indigo-300 mb-1">
+                    ≈ {formatMoney(customTotalZar, 'ZAR')} @ R {safeRate.toFixed(2)}/USD
+                  </div>
+                )}
                 <div className="text-[11px] text-slate-300">
                   {customItems.length} Custom Line Item{customItems.length === 1 ? '' : 's'} Configured
                 </div>
               </div>
             )}
 
+            {/* PROJECT-SPECIFIC SPECIAL CONDITIONS CARD (SECTION 11 — OPTIONAL) */}
+            <div className="border border-slate-200 rounded-xl bg-slate-50/70 p-3.5 mb-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center space-x-1.5">
+                  <ScrollText className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+                  <h5 className="text-[11px] font-bold text-slate-800 uppercase tracking-wider">
+                    Project-Specific Special Conditions (Section 11 — Optional)
+                  </h5>
+                </div>
+                {specialConditions.trim().length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSpecialConditions('')}
+                    className="text-[10px] font-bold text-rose-600 hover:text-rose-700 inline-flex items-center space-x-0.5 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                    <span>Clear</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {SPECIAL_CONDITION_PRESETS.map((preset) => {
+                  const isActive = specialConditions.includes(preset.text);
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      title={preset.shortDesc}
+                      onClick={() => toggleSpecialConditionPreset(preset.text)}
+                      className={`text-[10px] font-bold px-2.5 py-1 rounded-full border transition-all inline-flex items-center space-x-1 cursor-pointer ${
+                        isActive
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-300 shadow-2xs'
+                          : 'bg-white text-slate-700 border-slate-300 hover:border-orange-400 hover:text-orange-700'
+                      }`}
+                    >
+                      {isActive ? <Check className="w-3 h-3 text-emerald-600" /> : <span>+</span>}
+                      <span>{preset.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <textarea
+                rows={4}
+                value={specialConditions}
+                onChange={(e) => setSpecialConditions(e.target.value)}
+                placeholder="Optional project-specific clauses (e.g. client-covered SADC travel, DGDA customs clearance, plant LOD 300 exclusions, standby rate). Printed as Section 11 above the Signature Block on the Quote PDF."
+                className="w-full border border-gray-300 rounded-lg px-2.5 py-2 text-[11px] bg-white text-gray-800 focus:ring-2 focus:ring-orange-500"
+              />
+            </div>
+
             {/* LIVE TABLE PREVIEW (CALCULATOR OR CUSTOM BOQ) */}
             <div className="border border-gray-200 rounded-xl overflow-hidden bg-white shadow-2xs mb-4">
               <div className="bg-slate-900 text-white px-3 py-2 flex items-center justify-between text-[11px] font-bold">
                 <span>{mode === 'custom' ? 'Rendered BoQ PDF Table' : 'PDF Itemised Scope Breakdown'}</span>
                 {mode === 'calculator' && isCustomPrice && (
-                  <span className="text-[10px] text-orange-400">Scaled ({formatZAR(effectiveCalculatorFirmAmount)})</span>
+                  <span className="text-[10px] text-orange-400">
+                    Scaled ({formatMoney(effectiveCalculatorDisplay, currency)})
+                  </span>
                 )}
               </div>
               <div className="divide-y divide-gray-100 text-[11px]">
@@ -790,7 +1015,9 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
                       <span className="text-gray-700 font-medium truncate pr-2">
                         {line.quantity}× {line.description || 'Custom Line Item'}
                       </span>
-                      <span className="font-bold text-gray-900">{formatZAR(line.total)}</span>
+                      <span className={line.total === 0 ? 'font-medium text-gray-500' : 'font-bold text-gray-900'}>
+                        {line.total === 0 ? formatZeroLineStatus(line.description) : formatMoney(line.total, currency)}
+                      </span>
                     </div>
                   ))
                 ) : (
@@ -798,23 +1025,29 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
                     <div key={idx} className="px-3 py-1.5 flex items-center justify-between">
                       <span className="text-gray-600 truncate pr-2">{line.label}</span>
                       <span className={line.amount === 0 ? 'font-medium text-gray-500' : 'font-bold text-gray-900'}>
-                        {line.amount === 0 ? 'Included' : formatZAR(line.amount)}
+                        {line.amount === 0 ? 'Included' : formatMoney(line.amount, currency)}
                       </span>
                     </div>
                   ))
                 )}
               </div>
               <div className="bg-orange-600 text-white px-3 py-2 flex items-center justify-between font-bold text-xs">
-                <span>Grand Total Quote Amount</span>
-                <span>{formatZAR(effectiveTotal)}</span>
+                <span>Grand Total Quote Amount ({currency})</span>
+                <span>{formatMoney(effectiveTotalDisplay, currency)}</span>
               </div>
+              {currency === 'USD' && (
+                <div className="bg-slate-50 border-t border-gray-100 px-3 py-1.5 flex items-center justify-between text-[10px] text-slate-600 font-medium">
+                  <span>ZAR Accounting Equivalent @ R {safeRate.toFixed(2)}/USD</span>
+                  <span className="font-bold text-slate-800">≈ {formatMoney(effectiveTotalZar, 'ZAR')}</span>
+                </div>
+              )}
             </div>
 
             {mode === 'calculator' && (
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-xs font-semibold text-gray-700">
-                    Firm Quote Amount (ZAR)
+                    Firm Quote Amount ({currency})
                     {!isManualFirmAmount && (
                       <span className="text-[10px] text-emerald-600 font-semibold ml-1.5">(Auto Baseline Midpoint)</span>
                     )}
@@ -824,26 +1057,29 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
                       type="button"
                       onClick={() => {
                         setIsManualFirmAmount(false);
-                        setManualFirmAmount(null);
+                        setManualFirmAmountDisplay(null);
                       }}
                       className="text-[11px] text-orange-600 hover:text-orange-700 font-bold cursor-pointer transition-colors"
                     >
-                      🔄 Revert to Auto ({formatZAR(range.mid)})
+                      🔄 Revert to Auto ({formatMoney(rangeMidDisplay, currency)})
                     </button>
                   )}
                 </div>
                 <input
                   type="number"
                   step="0.01"
-                  value={effectiveCalculatorFirmAmount}
+                  value={effectiveCalculatorDisplay}
                   onChange={(e) => {
                     const val = Number(e.target.value);
                     setIsManualFirmAmount(true);
-                    setManualFirmAmount(val);
+                    setManualFirmAmountDisplay(val);
                   }}
                   className="w-full border border-gray-300 rounded-lg px-3 py-2 text-base font-bold text-gray-900 focus:ring-2 focus:ring-orange-500"
                 />
-                <span className="text-[11px] text-gray-500 mt-1 block">Baseline Midpoint: {formatZAR(range.mid)}</span>
+                <span className="text-[11px] text-gray-500 mt-1 block">
+                  Baseline Midpoint: {formatMoney(rangeMidDisplay, currency)}
+                  {currency === 'USD' && ` · ≈ ${formatMoney(effectiveCalculatorZar, 'ZAR')} @ R ${safeRate.toFixed(2)}/USD`}
+                </span>
               </div>
             )}
           </div>

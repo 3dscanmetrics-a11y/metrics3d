@@ -1,4 +1,10 @@
 import { calculateEstimateRange, DEFAULT_PRICING } from './pricing';
+import {
+  type QuoteCurrency,
+  convertToZar,
+  normalizeCurrency,
+  normalizeExchangeRate,
+} from './specialConditions';
 
 export interface CalculatorQuoteInput {
   leadId: string;
@@ -44,6 +50,11 @@ export interface ResolvedLeadPricingInputs {
   travelAccommodationCost: number | undefined;
   distanceKm: number;
   finalPrice: number | undefined;
+  currency: QuoteCurrency;
+  exchangeRate: number;
+  customItemsCurrency: QuoteCurrency;
+  firmAmountDisplay: number | undefined;
+  specialConditions: string;
 }
 
 /**
@@ -114,6 +125,15 @@ export function resolveLeadPricingInputs(lead: any): ResolvedLeadPricingInputs {
       : undefined;
   const distanceKm = Number(lead?.distanceKm || payloadObj.distanceKm || 0) || 0;
   const finalPrice = Number(lead?.quoteTotal) > 0 ? Number(lead.quoteTotal) : undefined;
+  const currency = normalizeCurrency(lead?.currency ?? payloadObj.currency);
+  const exchangeRate = normalizeExchangeRate(lead?.exchangeRate ?? payloadObj.exchangeRate);
+  const customItemsCurrency = normalizeCurrency(
+    payloadObj.customItemsCurrency ?? lead?.currency ?? payloadObj.currency
+  );
+  const rawFirmDisplay = lead?.firmAmountDisplay ?? payloadObj.firmAmountDisplay;
+  const firmAmountDisplay =
+    rawFirmDisplay != null && Number(rawFirmDisplay) > 0 ? Number(rawFirmDisplay) : undefined;
+  const specialConditions = String(lead?.specialConditions ?? payloadObj.specialConditions ?? '').trim();
 
   return {
     payloadObj,
@@ -131,11 +151,17 @@ export function resolveLeadPricingInputs(lead: any): ResolvedLeadPricingInputs {
     travelAccommodationCost,
     distanceKm,
     finalPrice,
+    currency,
+    exchangeRate,
+    customItemsCurrency,
+    firmAmountDisplay,
+    specialConditions,
   };
 }
 
 /**
  * Returns exact 1-to-1 line item breakdown for a Lead/Quotation (supporting both Custom BoQ and Calculator Engine modes).
+ * Always returns ZAR amounts because invoice_items and CRM financials are stored in ZAR.
  */
 export function getLeadBreakdownItems(lead: any): LineItem[] {
   if (!lead) return [];
@@ -143,17 +169,49 @@ export function getLeadBreakdownItems(lead: any): LineItem[] {
   const resolved = resolveLeadPricingInputs(lead);
 
   if (resolved.isCustomBoq) {
-    return resolved.customItems.map((item: any) => {
-      const qty = Number(item.quantity || 1);
-      const unitPrice = Number(item.unitPrice || item.unitPriceZar || 0);
-      const total = Number(item.total || item.totalZar || (qty * unitPrice));
+    const items = resolved.customItems.map((item: any) => {
+      const qty = item.quantity != null && item.quantity !== '' ? Number(item.quantity) : 1;
+      const safeQty = Number.isFinite(qty) ? Math.max(0, qty) : 1;
+      const rawUnitPrice = Number(item.unitPrice ?? item.unitPriceZar ?? 0) || 0;
+      const explicitTotal = item.total ?? item.totalZar;
+      const rawTotal =
+        explicitTotal != null && explicitTotal !== '' && Number.isFinite(Number(explicitTotal))
+          ? Number(explicitTotal)
+          : safeQty * rawUnitPrice;
+      const unitPriceZar =
+        resolved.customItemsCurrency === 'USD'
+          ? convertToZar(rawUnitPrice, 'USD', resolved.exchangeRate)
+          : Math.round(rawUnitPrice * 100) / 100;
+      const totalZar =
+        resolved.customItemsCurrency === 'USD'
+          ? convertToZar(rawTotal, 'USD', resolved.exchangeRate)
+          : Math.round(rawTotal * 100) / 100;
       return {
         description: String(item.description || 'Custom Scope Item'),
-        quantity: qty,
-        unitPriceZar: unitPrice,
-        totalZar: total,
+        quantity: safeQty,
+        unitPriceZar,
+        totalZar,
       };
     });
+
+    // Balance any sub-cent USD -> ZAR conversion rounding against resolved.finalPrice so SUM(invoice_items.total_zar) === invoices.amount
+    if (resolved.customItemsCurrency === 'USD' && resolved.finalPrice && resolved.finalPrice > 0) {
+      const sumZar = Math.round(items.reduce((acc, it) => acc + it.totalZar, 0) * 100) / 100;
+      const diff = Math.round((resolved.finalPrice - sumZar) * 100) / 100;
+      if (Math.abs(diff) > 0 && Math.abs(diff) <= 0.1) {
+        for (let i = items.length - 1; i >= 0; i--) {
+          if (items[i].totalZar > 0) {
+            items[i].totalZar = Math.round((items[i].totalZar + diff) * 100) / 100;
+            if (items[i].quantity > 0) {
+              items[i].unitPriceZar = Math.round((items[i].totalZar / items[i].quantity) * 100) / 100;
+            }
+            break;
+          }
+        }
+      }
+    }
+
+    return items;
   }
 
   const estRange = calculateEstimateRange(DEFAULT_PRICING, {
