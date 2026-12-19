@@ -2,9 +2,10 @@
 import PDFDocument from 'pdfkit/js/pdfkit.standalone.js';
 import { PDF_LOGO as base64Logo } from './pdf-logo';
 import { calculateEstimateRange, DEFAULT_PRICING, isHighPrecisionAccuracy } from './pricing';
-import { resolveLeadPricingInputs } from './financials';
+import { formatInvoiceRef, resolveInvoiceDisplayAmounts, resolveLeadPricingInputs } from './financials';
 import {
   FNB_SWIFT_CODE,
+  type QuoteCurrency,
   convertFromZar,
   convertToZar,
   formatMoney,
@@ -427,7 +428,7 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
       let by = y + 23;
       const bankLineStep = currency === 'USD' ? 11.5 : 11.5;
       doc.fillColor('#334155').fontSize(8).font('Helvetica');
-      doc.font('Helvetica-Bold').text('Payment reference: ', 50, by, { continued: true }).font('Helvetica').text(`${quoteNo} (${lead.company || lead.name || 'Client Name'})`);
+      doc.font('Helvetica-Bold').text('Payment Reference: ', 50, by, { continued: true }).font('Helvetica').text(`${quoteNo} (${lead.company || lead.name || 'Client Name'})`);
       by += bankLineStep;
       doc.font('Helvetica-Bold').text('Bank: ', 50, by, { continued: true }).font('Helvetica').text(
         currency === 'USD'
@@ -435,11 +436,11 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
           : 'First National Bank (FNB)'
       );
       by += bankLineStep;
-      doc.font('Helvetica-Bold').text('Account name: ', 50, by, { continued: true }).font('Helvetica').text('Freelance Geomatics ZA (Pty) Ltd');
+      doc.font('Helvetica-Bold').text('Account Name: ', 50, by, { continued: true }).font('Helvetica').text('Freelance Geomatics ZA (Pty) Ltd');
       by += bankLineStep;
-      doc.font('Helvetica-Bold').text('Account number: ', 50, by, { continued: true }).font('Helvetica').text('62909760185');
+      doc.font('Helvetica-Bold').text('Account Number: ', 50, by, { continued: true }).font('Helvetica').text('62909760185');
       by += bankLineStep;
-      doc.font('Helvetica-Bold').text('Branch code: ', 50, by, { continued: true }).font('Helvetica').text('250655');
+      doc.font('Helvetica-Bold').text('Branch Code: ', 50, by, { continued: true }).font('Helvetica').text('250655');
       if (currency === 'USD') {
         by += bankLineStep;
         doc.font('Helvetica-Bold').text('SWIFT / BIC Code: ', 50, by, { continued: true }).font('Helvetica-Bold').fillColor('#0f172a').text(FNB_SWIFT_CODE);
@@ -518,7 +519,14 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
       writeClause('4.2.', 'Site Preparation: The Client must ensure the target scanning site is unobstructed (e.g. clear of parked vehicles, temporary debris, or excessive vegetation) prior to team arrival.');
       writeClause('4.3.', 'Occlusions (Data Shadows): The Company is not liable for data voids caused by immovable objects (e.g. heavy plant machinery, stacked pallets). If additional scans are required behind moved objects, additional field setups will be charged.');
       writeClause('4.4.', 'Site Stability & Vibration: Laser scanning requires stable ground conditions. Excessive environmental vibration (e.g. nearby heavy machinery or structural movement) may introduce scan noise or require re-scans charged as additional field time.');
-      writeClause('4.5.', "Standby & Client-Caused Delays: Where the scanning crew is delayed on site or in-country due to access permits, mine/plant inductions, customs clearance, safety lockouts, or site unreadiness outside the Company's control, standby time shall be billed at R 18 000 / USD 1,000 per day (2-person crew) or R 9 500 / USD 550 per day (1-person crew) unless varied under Section 11.");
+      const standbyRateText =
+        currency === 'USD'
+          ? 'standby time shall be billed at USD 1,000 per day (2-person crew) or USD 550 per day (1-person crew) unless varied under Section 11.'
+          : 'standby time shall be billed at R 18 000 per day (2-person crew) or R 9 500 per day (1-person crew) unless varied under Section 11.';
+      writeClause(
+        '4.5.',
+        `Standby & Client-Caused Delays: Where the scanning crew is delayed on site or in-country due to access permits, mine/plant inductions, customs clearance, safety lockouts, or site unreadiness outside the Company's control, ${standbyRateText}`
+      );
 
       ty += 4;
       // 5. DELIVERABLES, ACCURACY & ACCEPTANCE
@@ -574,15 +582,28 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
       }
 
       ty += 12;
-      ensureSpace(125);
 
-      // ACCEPTANCE & SIGNATURE BLOCK
-      doc.rect(40, ty, 515, 114).strokeColor('#ea580c').lineWidth(1).stroke();
-      doc.rect(40, ty, 515, 20).fill('#fff7ed');
+      // ACCEPTANCE & SIGNATURE BLOCK (dynamic vector lines so long EPCM company names never overflow)
+      const forEntity = String(lead.company || lead.name || 'Client Name').trim();
+      const forLabel = `For (${forEntity}):`;
+      doc.fontSize(8.5).font('Helvetica-Bold');
+      const signedLabelW = doc.widthOfString('Signed:');
+      const dateLabelW = doc.widthOfString('Date:');
+      const forLabelW = doc.widthOfString(forLabel);
+      const inlineForFits = 50 + forLabelW + 8 <= 390;
+      const wrappedForH = inlineForFits ? 12 : Math.ceil(doc.heightOfString(forLabel, { width: 490 }));
+      const forBlockHeight = inlineForFits ? 20 : wrappedForH + 22;
+      const sigBoxHeight = Math.max(114, 26 + 28 + 22 + forBlockHeight + 12);
 
-      doc.fillColor('#ea580c').fontSize(9.5).font('Helvetica-Bold').text('ACCEPTANCE OF QUOTATION & TERMS', 50, ty + 5);
-      
-      ty += 26;
+      ensureSpace(sigBoxHeight + 10);
+      const sigBoxTop = ty;
+
+      doc.rect(40, sigBoxTop, 515, sigBoxHeight).strokeColor('#ea580c').lineWidth(1).stroke();
+      doc.rect(40, sigBoxTop, 515, 20).fill('#fff7ed');
+
+      doc.fillColor('#ea580c').fontSize(9.5).font('Helvetica-Bold').text('ACCEPTANCE OF QUOTATION & TERMS', 50, sigBoxTop + 5);
+
+      ty = sigBoxTop + 26;
       doc.fillColor('#334155').fontSize(8.2).font('Helvetica').text(
         'I, the undersigned, hereby accept this quotation, its Standard Terms & Conditions, and any Project-Specific Special Conditions above.',
         50,
@@ -591,12 +612,26 @@ export function generateQuotePDF(lead: any): Promise<Buffer> {
       );
 
       ty += 28;
-      doc.fontSize(8.5).font('Helvetica-Bold');
-      doc.text('Signed: __________________________________________', 50, ty);
-      doc.text('Date: ________________________', 340, ty);
+      doc.fillColor('#334155').fontSize(8.5).font('Helvetica-Bold');
+      doc.text('Signed:', 50, ty, { lineBreak: false });
+      const signedLineStart = Math.min(315, 50 + signedLabelW + 6);
+      doc.moveTo(signedLineStart, ty + 10).lineTo(325, ty + 10).strokeColor('#94a3b8').lineWidth(0.7).stroke();
+
+      doc.text('Date:', 340, ty, { lineBreak: false });
+      const dateLineStart = Math.min(530, 340 + dateLabelW + 6);
+      doc.moveTo(dateLineStart, ty + 10).lineTo(540, ty + 10).strokeColor('#94a3b8').lineWidth(0.7).stroke();
 
       ty += 22;
-      doc.text(`For (${lead.company || lead.name || 'Client Name'}): ____________________________________________________`, 50, ty);
+      doc.fillColor('#334155').fontSize(8.5).font('Helvetica-Bold');
+      if (inlineForFits) {
+        doc.text(forLabel, 50, ty, { lineBreak: false });
+        const forLineStart = Math.min(390, 50 + forLabelW + 6);
+        doc.moveTo(forLineStart, ty + 10).lineTo(540, ty + 10).strokeColor('#94a3b8').lineWidth(0.7).stroke();
+      } else {
+        doc.text(forLabel, 50, ty, { width: 490 });
+        const lineY = ty + wrappedForH + 14;
+        doc.moveTo(50, lineY).lineTo(540, lineY).strokeColor('#94a3b8').lineWidth(0.7).stroke();
+      }
 
       doc.end();
     } catch (err) {
@@ -655,8 +690,7 @@ export function generateTaxInvoicePDF(invoice: any): Promise<Buffer> {
         formattedDueDate = new Date(dueMs).toLocaleDateString('en-ZA', { year: 'numeric', month: 'short', day: 'numeric' });
       }
 
-      const cleanInvId = String(invoice.id || '001').replace(/^INV[-_]?/i, '').slice(0, 8).toUpperCase() || '001';
-      const invNo = `INV-${cleanInvId}`;
+      const invNo = formatInvoiceRef(invoice.id);
 
       // Invoice Title & Status Stamp (Right Header)
       doc.fillColor('#ea580c').fontSize(16).font('Helvetica-Bold').text('INVOICE', 360, 36, { align: 'right' });
@@ -703,8 +737,18 @@ export function generateTaxInvoicePDF(invoice: any): Promise<Buffer> {
         doc.font('Helvetica').text(contactDetails.join('  |  '));
       }
 
-      const currency = normalizeCurrency(invoice.currency);
-      const exchangeRate = normalizeExchangeRate(invoice.exchangeRate);
+      const rawItems = Array.isArray(invoice.items) && invoice.items.length > 0 ? invoice.items : [
+        { description: `3D Laser Scanning & As-Built Verification: ${invoice.project || 'Project'}`, quantity: 1, unitPriceZar: invoice.amount || 0, totalZar: invoice.amount || 0 }
+      ];
+
+      const totalZarFromItems = Math.round(
+        rawItems.reduce((sum: number, it: any) => sum + Number(it.totalZar ?? it.total_zar ?? 0), 0) * 100
+      ) / 100;
+      const resolvedAmounts = resolveInvoiceDisplayAmounts({
+        ...invoice,
+        amount: Number(invoice.amount) > 0 ? invoice.amount : totalZarFromItems,
+      });
+      const { currency, exchangeRate, totalDisplay, paidDisplay, balanceDisplay } = resolvedAmounts;
 
       // Customer VAT Number & Tax Registration (only render when present, never double-prefix)
       const vatVal = String(invoice.clientVat || invoice.vatNumber || invoice.taxNumber || '').trim();
@@ -742,20 +786,7 @@ export function generateTaxInvoicePDF(invoice: any): Promise<Buffer> {
       };
       drawInvoiceTableHeader();
 
-      const rawItems = Array.isArray(invoice.items) && invoice.items.length > 0 ? invoice.items : [
-        { description: `3D Laser Scanning & As-Built Verification: ${invoice.project || 'Project'}`, quantity: 1, unitPriceZar: invoice.amount || 0, totalZar: invoice.amount || 0 }
-      ];
-
-      const totalZarFromItems = rawItems.reduce(
-        (sum: number, it: any) => sum + Number(it.totalZar ?? it.total_zar ?? 0),
-        0
-      );
-      const targetDisplayTotal =
-        currency === 'USD'
-          ? (Number(invoice.amountDisplay) > 0
-              ? Math.round(Number(invoice.amountDisplay) * 100) / 100
-              : convertFromZar(totalZarFromItems, 'USD', exchangeRate))
-          : Math.round(totalZarFromItems * 100) / 100;
+      const targetDisplayTotal = totalDisplay;
 
       const nonZeroItemCount = rawItems.filter((it: any) => Number(it.totalZar ?? it.total_zar ?? 0) > 0).length;
       let displayRunningSum = 0;
@@ -848,13 +879,12 @@ export function generateTaxInvoicePDF(invoice: any): Promise<Buffer> {
       doc.moveTo(340, y).lineTo(555, y).strokeColor('#cbd5e1').lineWidth(0.5).stroke();
       
       y += 8;
-      const totalDue = Math.round(subtotal * 100) / 100;
-      const isPaid = String(invoice.status).toUpperCase() === 'PAID';
-      const rawPaidZar = Number(invoice.amountPaid || invoice.amount_paid || 0);
-      const amountPaid = isPaid
-        ? totalDue
-        : Math.min(totalDue, convertFromZar(rawPaidZar, currency, exchangeRate));
-      const netBalance = Math.max(0, Math.round((totalDue - amountPaid) * 100) / 100);
+      const totalDue = totalDisplay > 0 ? totalDisplay : Math.round(subtotal * 100) / 100;
+      const isPaid =
+        String(invoice.status || '').toUpperCase() === 'PAID' ||
+        (totalDue > 0 && balanceDisplay <= 0);
+      const amountPaid = paidDisplay;
+      const netBalance = balanceDisplay;
 
       doc.fillColor('#475569').fontSize(8.5).font('Helvetica').text('Subtotal:', 340, y);
       doc.fillColor('#0f172a').font('Helvetica-Bold').text(formatMoney(totalDue, currency), 465, y, { width: 80, align: 'right' });
@@ -947,6 +977,36 @@ export function generateClientStatementPDF(client: any, invoices: any[], project
 
       doc.on('data', (chunk: any) => chunks.push(chunk));
       doc.on('end', () => resolve(Buffer.concat(chunks)));
+      doc.on('error', reject);
+
+      // Resolve display amounts and ZAR accounting equivalents for every invoice up-front
+      const safeInvoices = Array.isArray(invoices) ? invoices : [];
+      const resolvedRows = safeInvoices.map((inv: any) => {
+        const invAmountZar = Math.round(Number(inv?.amount || 0) * 100) / 100;
+        const rawStatus = String(inv?.status || 'UNPAID').toUpperCase();
+        const isPaidStatus = rawStatus === 'PAID';
+        const rawPaidZar = Number(inv?.amountPaid ?? inv?.amount_paid ?? 0);
+        const paidZar = isPaidStatus
+          ? invAmountZar
+          : Math.min(invAmountZar, Math.max(0, Math.round(rawPaidZar * 100) / 100));
+        const balZar = Math.max(0, Math.round((invAmountZar - paidZar) * 100) / 100);
+        const isPaid = isPaidStatus || (invAmountZar > 0 && balZar <= 0);
+        const isPartial = !isPaid && paidZar > 0;
+        const display = resolveInvoiceDisplayAmounts(inv);
+        return {
+          inv,
+          invAmountZar,
+          paidZar,
+          balZar,
+          isPaid,
+          isPartial,
+          ...display,
+        };
+      });
+
+      const allUsd = resolvedRows.length > 0 && resolvedRows.every((r) => r.currency === 'USD');
+      const hasAnyUsd = resolvedRows.some((r) => r.currency === 'USD');
+      const isMixed = hasAnyUsd && !allUsd;
 
       // Official Logo
       if (base64Logo) {
@@ -967,19 +1027,29 @@ export function generateClientStatementPDF(client: any, invoices: any[], project
       const accountNo = client.accountNumber || `CLI-${String(client.id || '001').slice(0, 6).toUpperCase()}`;
       const resolvedProject = (projectScope || client.projectScope || '').trim();
 
-      // Statement Title & Metadata (Right Header)
-      doc.fillColor('#ea580c').fontSize(14).font('Helvetica-Bold').text('STATEMENT OF ACCOUNT', 300, 36, { align: 'right' });
-      doc.fillColor('#0f172a').fontSize(9).font('Helvetica-Bold').text(`Account #: ${accountNo}`, 300, 56, { align: 'right' });
-      doc.fillColor('#64748b').fontSize(8.5).font('Helvetica').text(`Statement Date: ${statementDate}`, 300, 68, { align: 'right' });
+      // Statement Title & Metadata (Right Header — starts at x=300, width=255 for clean clearance from left contact block)
+      doc.fillColor('#ea580c').fontSize(14).font('Helvetica-Bold').text('STATEMENT OF ACCOUNT', 300, 36, { align: 'right', width: 255 });
+      doc.fillColor('#0f172a').fontSize(9).font('Helvetica-Bold').text(`Account #: ${accountNo}`, 300, 55, { align: 'right', width: 255 });
+      doc.fillColor('#64748b').fontSize(8.5).font('Helvetica').text(`Statement Date: ${statementDate}`, 300, 67, { align: 'right', width: 255 });
+      let rightHeaderY = 79;
+      if (allUsd) {
+        doc.fillColor('#3730a3').fontSize(8).font('Helvetica-Bold').text('Statement Currency: USD (All figures in USD)', 300, rightHeaderY, { align: 'right', width: 255 });
+        rightHeaderY = Math.max(rightHeaderY + 11, doc.y + 2);
+      } else if (isMixed) {
+        doc.fillColor('#3730a3').fontSize(8).font('Helvetica-Bold').text('Multi-Currency Account (ZAR & USD)', 300, rightHeaderY, { align: 'right', width: 255 });
+        rightHeaderY = Math.max(rightHeaderY + 11, doc.y + 2);
+      }
       if (resolvedProject) {
-        doc.fillColor('#ea580c').fontSize(8.5).font('Helvetica-Bold').text(`Project: ${resolvedProject}`, 260, 81, { align: 'right', width: 295 });
+        doc.fillColor('#ea580c').fontSize(8.5).font('Helvetica-Bold').text(`Project: ${resolvedProject}`, 300, rightHeaderY, { align: 'right', width: 255 });
+        rightHeaderY = Math.max(rightHeaderY + 12, doc.y + 4);
       }
 
       // Separator Line
-      doc.moveTo(40, 105).lineTo(555, 105).strokeColor('#cbd5e1').lineWidth(0.5).stroke();
+      const headerSepY = Math.max(105, rightHeaderY + 4);
+      doc.moveTo(40, headerSepY).lineTo(555, headerSepY).strokeColor('#cbd5e1').lineWidth(0.5).stroke();
 
       // Account Holder Info Block
-      let y = 115;
+      let y = headerSepY + 10;
       doc.fontSize(9.5).font('Helvetica-Bold').fillColor('#0f172a').text(
         resolvedProject ? 'ACCOUNT HOLDER & PROJECT DETAILS' : 'ACCOUNT HOLDER DETAILS',
         40,
@@ -1007,10 +1077,18 @@ export function generateClientStatementPDF(client: any, invoices: any[], project
         doc.fillColor('#ea580c').font('Helvetica-Bold').text(resolvedProject);
       }
 
-      y += 12;
-      const displayAddress = [client.billingStreet || client.billing_street, client.billingCity || client.billing_city, client.billingPostalCode || client.billing_postal_code].filter(Boolean).join(', ') || client.address || '';
-      doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#0f172a').text('Billing Address: ', 40, y, { continued: true });
-      doc.font('Helvetica').text(displayAddress || '');
+      const fullAddress = String(
+        [client.billingStreet || client.billing_street, client.billingCity || client.billing_city, client.billingPostalCode || client.billing_postal_code]
+          .filter(Boolean)
+          .join(', ') ||
+          client.address ||
+          ''
+      ).trim();
+      if (fullAddress) {
+        y += 12;
+        doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#0f172a').text('Billing Address: ', 40, y, { continued: true });
+        doc.font('Helvetica').text(fullAddress);
+      }
 
       const contactDetails: string[] = [];
       if (client.email) contactDetails.push(`Email: ${client.email}`);
@@ -1021,105 +1099,219 @@ export function generateClientStatementPDF(client: any, invoices: any[], project
         doc.font('Helvetica').text(contactDetails.join('  |  '));
       }
 
-      y += 12;
-      const vatVal = client.vatNumber || client.vat_number || client.taxNumber || client.tax_number || '';
-      doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#0f172a').text('VAT No: ', 40, y, { continued: true });
-      doc.font('Helvetica').text(vatVal || '');
+      const vatVal = String(client.vatNumber || client.vat_number || client.taxNumber || client.tax_number || '').trim();
+      if (vatVal) {
+        y += 12;
+        doc.fontSize(8.5).font('Helvetica-Bold').fillColor('#0f172a').text('VAT No: ', 40, y, { continued: true });
+        doc.font('Helvetica').text(vatVal);
+      }
+
+      // Column layout sized to accommodate `USD 125,000.00` without wrapping or overlapping
+      const billedHeader = allUsd ? 'Billed (USD)' : isMixed ? 'Billed' : 'Billed (ZAR)';
+      const paidHeader = allUsd ? 'Paid (USD)' : isMixed ? 'Paid' : 'Paid (ZAR)';
+      const balanceHeader = allUsd ? 'Balance (USD)' : isMixed ? 'Balance' : 'Balance (ZAR)';
+
+      const drawStatementTableHeader = () => {
+        doc.rect(40, y, 515, 20).fill('#0f172a');
+        doc.fillColor('#ffffff').fontSize(7.8).font('Helvetica-Bold');
+        doc.text('Date', 45, y + 6, { width: 44 });
+        doc.text('Invoice Ref', 92, y + 6, { width: 62 });
+        doc.text('Project / Description', 157, y + 6, { width: 114 });
+        doc.text('Status', 273, y + 6, { width: 46, align: 'center' });
+        doc.text(billedHeader, 321, y + 6, { width: 76, align: 'right' });
+        doc.text(paidHeader, 399, y + 6, { width: 76, align: 'right' });
+        doc.text(balanceHeader, 477, y + 6, { width: 74, align: 'right' });
+        y += 20;
+      };
 
       // Table Header Row
       y += 22;
-      doc.rect(40, y, 515, 20).fill('#0f172a');
-      doc.fillColor('#ffffff').fontSize(8).font('Helvetica-Bold');
-      doc.text('Date', 46, y + 6, { width: 52 });
-      doc.text('Invoice Ref', 100, y + 6, { width: 66 });
-      doc.text('Project / Description', 168, y + 6, { width: 132 });
-      doc.text('Status', 302, y + 6, { width: 50, align: 'center' });
-      doc.text('Billed (ZAR)', 354, y + 6, { width: 64, align: 'right' });
-      doc.text('Paid (ZAR)', 420, y + 6, { width: 64, align: 'right' });
-      doc.text('Balance (ZAR)', 486, y + 6, { width: 64, align: 'right' });
+      drawStatementTableHeader();
 
-      y += 20;
+      let totalInvoicedZar = 0;
+      let totalPaidZar = 0;
+      let totalOutstandingZar = 0;
+      let totalInvoicedUsd = 0;
+      let totalPaidUsd = 0;
+      let totalOutstandingUsd = 0;
 
-      let totalInvoiced = 0;
-      let totalPaid = 0;
-      let totalOutstanding = 0;
-
-      if (!invoices || invoices.length === 0) {
+      if (resolvedRows.length === 0) {
         doc.rect(40, y, 515, 24).fill('#f8fafc');
         doc.fillColor('#64748b').fontSize(8.5).font('Helvetica-Oblique');
         doc.text('No transaction records found for this project/account.', 48, y + 7);
         y += 24;
       } else {
-        invoices.forEach((inv: any, idx: number) => {
-          const invAmount = Number(inv.amount || 0);
-          const rawStatus = String(inv.status || 'UNPAID').toUpperCase();
-          const isPaidStatus = rawStatus === 'PAID';
-          const rawPaid = Number(inv.amountPaid ?? inv.amount_paid ?? 0);
-          const paidAmount = isPaidStatus ? invAmount : Math.min(invAmount, Math.max(0, rawPaid));
-          const balAmount = Math.max(0, Math.round((invAmount - paidAmount) * 100) / 100);
-          const isPaid = isPaidStatus || (invAmount > 0 && balAmount <= 0);
-          const isPartial = !isPaid && paidAmount > 0;
+        resolvedRows.forEach((row, idx: number) => {
+          const { inv, invAmountZar, paidZar, balZar, isPaid, isPartial, currency, totalDisplay, paidDisplay, balanceDisplay } = row;
 
-          totalInvoiced += invAmount;
-          totalPaid += paidAmount;
-          totalOutstanding += balAmount;
+          totalInvoicedZar = Math.round((totalInvoicedZar + invAmountZar) * 100) / 100;
+          totalPaidZar = Math.round((totalPaidZar + paidZar) * 100) / 100;
+          totalOutstandingZar = Math.round((totalOutstandingZar + balZar) * 100) / 100;
+
+          if (allUsd) {
+            totalInvoicedUsd = Math.round((totalInvoicedUsd + totalDisplay) * 100) / 100;
+            totalPaidUsd = Math.round((totalPaidUsd + paidDisplay) * 100) / 100;
+            totalOutstandingUsd = Math.round((totalOutstandingUsd + balanceDisplay) * 100) / 100;
+          }
+
+          const projText = String(inv.project || '3D Laser Scanning');
+          doc.fontSize(7.5).font('Helvetica');
+          const projHeight = doc.heightOfString(projText, { width: 114 });
+          const rowHeight = Math.max(20, Math.ceil(projHeight) + 10);
+
+          if (y + rowHeight > 745) {
+            doc.addPage();
+            y = 40;
+            drawStatementTableHeader();
+          }
 
           const invDateStr = new Date(inv.createdAt || inv.created_at || Date.now()).toLocaleDateString('en-ZA', { year: '2-digit', month: '2-digit', day: '2-digit' });
-          const invRef = `INV-${String(inv.id || '').slice(0, 8).toUpperCase()}`;
+          const invRef = formatInvoiceRef(inv.id);
 
           const isBg = idx % 2 === 1;
-          if (isBg) doc.rect(40, y, 515, 20).fill('#f8fafc');
+          if (isBg) doc.rect(40, y, 515, rowHeight).fill('#f8fafc');
 
-          doc.fillColor('#334155').fontSize(7.8).font('Helvetica');
-          doc.text(invDateStr, 46, y + 5, { width: 52 });
-          doc.font('Helvetica-Bold').text(invRef, 100, y + 5, { width: 66 });
-          doc.font('Helvetica').text(String(inv.project || '3D Laser Scanning'), 168, y + 5, { width: 132, lineBreak: false, ellipsis: true });
+          doc.fillColor('#334155').fontSize(7.5).font('Helvetica');
+          doc.text(invDateStr, 45, y + 5, { width: 44, lineBreak: false });
+          doc.font('Helvetica-Bold').text(invRef, 92, y + 5, { width: 62, lineBreak: false });
+          doc.font('Helvetica').text(projText, 157, y + 5, { width: 114 });
 
           const statusLabel = isPaid ? 'PAID' : isPartial ? 'PARTIAL' : 'UNPAID';
           const statusColor = isPaid ? '#059669' : isPartial ? '#d97706' : '#dc2626';
-          doc.fillColor(statusColor).font('Helvetica-Bold').text(statusLabel, 302, y + 5, { width: 50, align: 'center' });
+          doc.fillColor(statusColor).font('Helvetica-Bold').text(statusLabel, 273, y + 5, { width: 46, align: 'center', lineBreak: false });
 
-          doc.fillColor('#0f172a').font('Helvetica').text(formatZAR(invAmount), 354, y + 5, { width: 64, align: 'right' });
-          doc.fillColor(paidAmount > 0 ? '#059669' : '#64748b').font(paidAmount > 0 ? 'Helvetica-Bold' : 'Helvetica').text(formatZAR(paidAmount), 420, y + 5, { width: 64, align: 'right' });
-          doc.font(balAmount > 0 ? 'Helvetica-Bold' : 'Helvetica').fillColor(balAmount > 0 ? '#b91c1c' : '#0f172a').text(formatZAR(balAmount), 486, y + 5, { width: 64, align: 'right' });
+          const rowCurrency: QuoteCurrency = allUsd ? 'USD' : isMixed ? currency : 'ZAR';
+          const rowTotal = rowCurrency === 'USD' ? totalDisplay : invAmountZar;
+          const rowPaid = rowCurrency === 'USD' ? paidDisplay : paidZar;
+          const rowBalance = rowCurrency === 'USD' ? balanceDisplay : balZar;
 
-          y += 20;
+          doc.fillColor('#0f172a').font('Helvetica').text(formatMoney(rowTotal, rowCurrency), 321, y + 5, { width: 76, align: 'right', lineBreak: false });
+          doc.fillColor(rowPaid > 0 ? '#059669' : '#64748b').font(rowPaid > 0 ? 'Helvetica-Bold' : 'Helvetica').text(formatMoney(rowPaid, rowCurrency), 399, y + 5, { width: 76, align: 'right', lineBreak: false });
+          doc.font(rowBalance > 0 ? 'Helvetica-Bold' : 'Helvetica').fillColor(rowBalance > 0 ? '#b91c1c' : '#0f172a').text(formatMoney(rowBalance, rowCurrency), 477, y + 5, { width: 74, align: 'right', lineBreak: false });
+
+          y += rowHeight;
         });
       }
 
+      // Compute mixed-currency native reconciliation text & height before page-break guard
+      let mixedReconcilLine = '';
+      let mixedNoteHeight = 0;
+      if (isMixed) {
+        const zarBal =
+          Math.round(
+            resolvedRows
+              .filter((r) => r.currency === 'ZAR')
+              .reduce((sum, r) => sum + r.balZar, 0) * 100
+          ) / 100;
+        const usdBal =
+          Math.round(
+            resolvedRows
+              .filter((r) => r.currency === 'USD')
+              .reduce((sum, r) => sum + r.balanceDisplay, 0) * 100
+          ) / 100;
+        const distinctUsdRates = Array.from(
+          new Set(
+            resolvedRows
+              .filter((r) => r.currency === 'USD')
+              .map((r) => `R ${normalizeExchangeRate(r.exchangeRate).toFixed(2)}/USD`)
+          )
+        );
+        const roeLabel =
+          distinctUsdRates.join(', ') || `R ${normalizeExchangeRate(undefined).toFixed(2)}/USD`;
+        mixedReconcilLine = `Payable by currency: ZAR ${formatMoney(zarBal, 'ZAR')} | ${formatMoney(usdBal, 'USD')} · Consolidated in ZAR using invoice Ref ROE (${roeLabel})`;
+        doc.fontSize(7.5).font('Helvetica-Oblique');
+        mixedNoteHeight = Math.ceil(doc.heightOfString(mixedReconcilLine, { width: 515 })) + 6;
+      }
+
       // FINANCIAL SUMMARY CARDS / TOTALS
+      const bankBoxHeight = hasAnyUsd ? 86 : 72;
+      const currencyNoteHeight = isMixed ? mixedNoteHeight : allUsd ? 16 : 0;
+      const summarySectionHeight = 24 + 46 + currencyNoteHeight + 12 + bankBoxHeight;
+      if (y + summarySectionHeight > 795) {
+        doc.addPage();
+        y = 40;
+      }
+
       y += 12;
       doc.moveTo(40, y).lineTo(555, y).strokeColor('#cbd5e1').lineWidth(0.5).stroke();
       y += 12;
 
-      doc.rect(40, y, 160, 40).fill('#f8fafc').strokeColor('#e2e8f0').lineWidth(1).stroke();
-      doc.fillColor('#64748b').fontSize(7.5).font('Helvetica-Bold').text('TOTAL INVOICED', 48, y + 8);
-      doc.fillColor('#0f172a').fontSize(11).font('Helvetica-Bold').text(formatZAR(totalInvoiced), 48, y + 20);
+      const summaryCurrency: QuoteCurrency = allUsd ? 'USD' : 'ZAR';
+      const summaryInvoiced = allUsd ? totalInvoicedUsd : totalInvoicedZar;
+      const summaryPaid = allUsd ? totalPaidUsd : totalPaidZar;
+      const summaryOutstanding = allUsd ? totalOutstandingUsd : totalOutstandingZar;
 
-      doc.rect(215, y, 160, 40).fill('#ecfdf5').strokeColor('#a7f3d0').lineWidth(1).stroke();
-      doc.fillColor('#047857').fontSize(7.5).font('Helvetica-Bold').text('TOTAL PAYMENTS RECEIVED', 223, y + 8);
-      doc.fillColor('#065f46').fontSize(11).font('Helvetica-Bold').text(formatZAR(totalPaid), 223, y + 20);
+      const card1Label = isMixed ? 'TOTAL INVOICED (ZAR EQ.)' : 'TOTAL INVOICED';
+      const card2Label = isMixed ? 'PAYMENTS RECEIVED (ZAR EQ.)' : 'TOTAL PAYMENTS RECEIVED';
+      const card3Label = isMixed ? 'NET BALANCE (ZAR EQ.)' : 'NET BALANCE OUTSTANDING';
 
-      doc.rect(390, y, 165, 40).fill('#fff7ed').strokeColor('#fdba74').lineWidth(1).stroke();
-      doc.fillColor('#c2410c').fontSize(7.5).font('Helvetica-Bold').text('NET BALANCE OUTSTANDING', 398, y + 8);
-      doc.fillColor('#9a3412').fontSize(11).font('Helvetica-Bold').text(formatZAR(totalOutstanding), 398, y + 20);
+      doc.rect(40, y, 160, 42).lineWidth(1).fillAndStroke('#f8fafc', '#e2e8f0');
+      doc.fillColor('#64748b').fontSize(7.2).font('Helvetica-Bold').text(card1Label, 48, y + 8, { width: 146 });
+      doc.fillColor('#0f172a').fontSize(10.5).font('Helvetica-Bold').text(formatMoney(summaryInvoiced, summaryCurrency), 48, y + 21, { width: 146 });
 
-      y += 54;
+      doc.rect(215, y, 160, 42).lineWidth(1).fillAndStroke('#ecfdf5', '#a7f3d0');
+      doc.fillColor('#047857').fontSize(7.2).font('Helvetica-Bold').text(card2Label, 223, y + 8, { width: 146 });
+      doc.fillColor('#065f46').fontSize(10.5).font('Helvetica-Bold').text(formatMoney(summaryPaid, summaryCurrency), 223, y + 21, { width: 146 });
+
+      doc.rect(390, y, 165, 42).lineWidth(1).fillAndStroke('#fff7ed', '#fdba74');
+      doc.fillColor('#c2410c').fontSize(7.2).font('Helvetica-Bold').text(card3Label, 398, y + 8, { width: 151 });
+      doc.fillColor('#9a3412').fontSize(10.5).font('Helvetica-Bold').text(formatMoney(summaryOutstanding, summaryCurrency), 398, y + 21, { width: 151 });
+
+      y += 46;
+      if (isMixed) {
+        doc.fillColor('#334155').fontSize(7.5).font('Helvetica-Oblique').text(
+          mixedReconcilLine,
+          40,
+          y + 3,
+          { width: 515 }
+        );
+        y += mixedNoteHeight;
+      } else if (allUsd) {
+        doc.fillColor('#475569').fontSize(7.5).font('Helvetica-Oblique').text(
+          'All statement figures and summary totals are denominated in United States Dollars (USD).',
+          40,
+          y + 2,
+          { width: 515 }
+        );
+        y += 16;
+      }
+
+      y += 10;
+      if (y + bankBoxHeight > 795) {
+        doc.addPage();
+        y = 40;
+      }
+
       // Banking Details Box
-      doc.rect(40, y, 515, 70).strokeColor('#cbd5e1').lineWidth(0.8).stroke();
-      doc.rect(40, y, 515, 18).fill('#0f172a');
-      doc.fillColor('#ffffff').fontSize(8.5).font('Helvetica-Bold').text('Payment Instructions & Banking Details', 50, y + 5);
+      const bankBoxTop = y;
+      doc.rect(40, bankBoxTop, 515, bankBoxHeight).strokeColor('#cbd5e1').lineWidth(0.8).stroke();
+      doc.rect(40, bankBoxTop, 515, 18).fill('#0f172a');
+      doc.fillColor('#ffffff').fontSize(8.5).font('Helvetica-Bold').text('Payment Instructions & Banking Details', 50, bankBoxTop + 5);
 
-      y += 24;
-      doc.fillColor('#334155').fontSize(8).font('Helvetica');
-      doc.font('Helvetica-Bold').text('Bank: ', 50, y, { continued: true }).font('Helvetica').text('First National Bank (FNB)');
-      doc.font('Helvetica-Bold').text('Account Name: ', 280, y, { continued: true }).font('Helvetica').text('Freelance Geomatics ZA (Pty) Ltd');
-      y += 12;
-      doc.font('Helvetica-Bold').text('Account Number: ', 50, y, { continued: true }).font('Helvetica').text('62909760185');
-      doc.font('Helvetica-Bold').text('Branch Code: ', 280, y, { continued: true }).font('Helvetica').text('250655');
-      y += 12;
+      y = bankBoxTop + 24;
+      doc.fillColor('#334155').fontSize(7.8).font('Helvetica');
       const payRef = resolvedProject ? `${accountNo} - ${resolvedProject}` : `${accountNo} (${clientName})`;
-      doc.font('Helvetica-Bold').text('Payment Reference: ', 50, y, { continued: true }).font('Helvetica').text(payRef);
+
+      if (hasAnyUsd) {
+        doc.font('Helvetica-Bold').text('Bank: ', 50, y, { continued: true }).font('Helvetica').text('First National Bank (FNB), Johannesburg, South Africa');
+        doc.font('Helvetica-Bold').text('Account Name: ', 295, y, { continued: true }).font('Helvetica').text('Freelance Geomatics ZA (Pty) Ltd');
+        y += 13;
+        doc.font('Helvetica-Bold').text('Account Number: ', 50, y, { continued: true }).font('Helvetica').text('62909760185');
+        doc.font('Helvetica-Bold').text('Branch Code: ', 295, y, { continued: true }).font('Helvetica').text('250655');
+        y += 13;
+        doc.font('Helvetica-Bold').text('SWIFT / BIC Code: ', 50, y, { continued: true }).font('Helvetica-Bold').fillColor('#0f172a').text(FNB_SWIFT_CODE);
+        doc.fillColor('#334155').font('Helvetica-Bold').text('Bank Charges: ', 295, y, { continued: true }).font('Helvetica').text("Wire fees for Client's account");
+        y += 13;
+        doc.font('Helvetica-Bold').text('Payment Reference: ', 50, y, { continued: true, width: 495, lineBreak: false, ellipsis: true }).font('Helvetica').text(payRef);
+      } else {
+        doc.font('Helvetica-Bold').text('Bank: ', 50, y, { continued: true }).font('Helvetica').text('First National Bank (FNB)');
+        doc.font('Helvetica-Bold').text('Account Name: ', 280, y, { continued: true }).font('Helvetica').text('Freelance Geomatics ZA (Pty) Ltd');
+        y += 13;
+        doc.font('Helvetica-Bold').text('Account Number: ', 50, y, { continued: true }).font('Helvetica').text('62909760185');
+        doc.font('Helvetica-Bold').text('Branch Code: ', 280, y, { continued: true }).font('Helvetica').text('250655');
+        y += 13;
+        doc.font('Helvetica-Bold').text('Payment Reference: ', 50, y, { continued: true, width: 495, lineBreak: false, ellipsis: true }).font('Helvetica').text(payRef);
+      }
 
       doc.end();
     } catch (err) {

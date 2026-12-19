@@ -129,21 +129,47 @@ export const LOD_MODELLING_PRESETS: Record<LodLevel, SpecialConditionPreset> = {
   },
 };
 
-const SADC_CLIENT_LOGISTICS_PRESET: SpecialConditionPreset = {
-  id: 'sadc-client-logistics',
-  label: 'SADC Client Travel & DGDA Customs',
-  shortDesc: 'Client covers flights, hotel/camp, transfers, visas & temporary equipment import',
-  text:
-    'Client-Provided Cross-Border Logistics & Customs: All return flights (incl. excess baggage for LiDAR equipment cases and tripods), secure single-occupancy accommodation and meals (or USD 55/person/day per diem), airport and daily site transport, official business visa invitation letters and visa fees, mine medicals/inductions, and temporary equipment import/re-export clearance and customs bonds (Admission Temporaire / ATA Carnet) shall be arranged and covered directly by the Client. 3D Scan Metrics will supply equipment serial numbers, pro-forma valuations, and packing lists prior to mobilisation.',
+export const LOD_CLAUSE_PREFIX_RE = /3D Modelling Scope \(LOD (100|200|300|400)[^)]*\):[^\r\n]*/;
+
+export type PresetClauseStatus = 'exact' | 'other_variant' | 'custom' | 'none';
+export type LodClauseStatus = 'exact' | 'other_exact' | 'custom' | 'none';
+
+const SADC_CLIENT_LOGISTICS_PRESETS: Record<QuoteCurrency, SpecialConditionPreset> = {
+  ZAR: {
+    id: 'sadc-client-logistics',
+    label: 'SADC Client Travel & DGDA Customs',
+    shortDesc: 'Client covers flights, hotel/camp, transfers, visas & temporary equipment import',
+    text:
+      'Client-Provided Cross-Border Logistics & Customs: All return flights (incl. excess baggage for LiDAR equipment cases and tripods), secure single-occupancy accommodation and meals (or R 1 000/person/day per diem), airport and daily site transport, official business visa invitation letters and visa fees, mine medicals/inductions, and temporary equipment import/re-export clearance and customs bonds (Admission Temporaire / ATA Carnet) shall be arranged and covered directly by the Client. 3D Scan Metrics will supply equipment serial numbers, pro-forma valuations, and packing lists prior to mobilisation.',
+  },
+  USD: {
+    id: 'sadc-client-logistics',
+    label: 'SADC Client Travel & DGDA Customs',
+    shortDesc: 'Client covers flights, hotel/camp, transfers, visas & temporary equipment import',
+    text:
+      'Client-Provided Cross-Border Logistics & Customs: All return flights (incl. excess baggage for LiDAR equipment cases and tripods), secure single-occupancy accommodation and meals (or USD 55/person/day per diem), airport and daily site transport, official business visa invitation letters and visa fees, mine medicals/inductions, and temporary equipment import/re-export clearance and customs bonds (Admission Temporaire / ATA Carnet) shall be arranged and covered directly by the Client. 3D Scan Metrics will supply equipment serial numbers, pro-forma valuations, and packing lists prior to mobilisation.',
+  },
 };
 
-const OPERATIONAL_STANDBY_PRESET: SpecialConditionPreset = {
-  id: 'operational-standby',
-  label: 'Operational Plant Standby Terms',
-  shortDesc: 'Confirms SIMOPS, induction & customs standby logging and half/full-day billing',
-  text:
-    'Operational Site Standby Protocol: In addition to Clause 4.5, any site access delay exceeding two (2) hours per shift due to mine/plant SIMOPS lockouts, working-at-heights permits, medicals, inductions, or customs clearance hold-ups shall be logged daily on a signed site timesheet and billed pro-rata (half-day minimum) at the applicable crew standby rate (R 18 000 / USD 1,000 per day for a 2-person crew).',
+const OPERATIONAL_STANDBY_PRESETS: Record<QuoteCurrency, SpecialConditionPreset> = {
+  ZAR: {
+    id: 'operational-standby',
+    label: 'Operational Plant Standby Terms',
+    shortDesc: 'Confirms SIMOPS, induction & customs standby logging and half/full-day billing',
+    text:
+      'Operational Site Standby Protocol: In addition to Clause 4.5, any site access delay exceeding two (2) hours per shift due to mine/plant SIMOPS lockouts, working-at-heights permits, medicals, inductions, or customs clearance hold-ups shall be logged daily on a signed site timesheet and billed pro-rata (half-day minimum) at the applicable crew standby rate (R 18 000 per day for a 2-person crew).',
+  },
+  USD: {
+    id: 'operational-standby',
+    label: 'Operational Plant Standby Terms',
+    shortDesc: 'Confirms SIMOPS, induction & customs standby logging and half/full-day billing',
+    text:
+      'Operational Site Standby Protocol: In addition to Clause 4.5, any site access delay exceeding two (2) hours per shift due to mine/plant SIMOPS lockouts, working-at-heights permits, medicals, inductions, or customs clearance hold-ups shall be logged daily on a signed site timesheet and billed pro-rata (half-day minimum) at the applicable crew standby rate (USD 1,000 per day for a 2-person crew).',
+  },
 };
+
+const LEGACY_OPERATIONAL_STANDBY_TEXT =
+  'Operational Site Standby Protocol: In addition to Clause 4.5, any site access delay exceeding two (2) hours per shift due to mine/plant SIMOPS lockouts, working-at-heights permits, medicals, inductions, or customs clearance hold-ups shall be logged daily on a signed site timesheet and billed pro-rata (half-day minimum) at the applicable crew standby rate (R 18 000 / USD 1,000 per day for a 2-person crew).';
 
 const SHUTDOWN_VIBRATION_PRESET: SpecialConditionPreset = {
   id: 'shutdown-vibration',
@@ -153,48 +179,182 @@ const SHUTDOWN_VIBRATION_PRESET: SpecialConditionPreset = {
     'Equipment Vibration & Shutdown Access: High-precision terrestrial scanning around active ball mills, crushers, or vibrating screens is recommended during a scheduled maintenance shutdown. Where scanning is instructed during live plant operations, 3D Scan Metrics shall not be liable for vibration-induced point cloud noise, and any subsequent re-scans required shall be billed as additional field time.',
 };
 
-export function getSpecialConditionPresets(bimLevel?: unknown): SpecialConditionPreset[] {
+export function getSpecialConditionPresets(
+  bimLevel?: unknown,
+  currency: QuoteCurrency = 'ZAR'
+): SpecialConditionPreset[] {
+  const activeCurrency = normalizeCurrency(currency);
   return [
-    SADC_CLIENT_LOGISTICS_PRESET,
+    SADC_CLIENT_LOGISTICS_PRESETS[activeCurrency],
     LOD_MODELLING_PRESETS[normalizeLodLevel(bimLevel)],
-    OPERATIONAL_STANDBY_PRESET,
+    OPERATIONAL_STANDBY_PRESETS[activeCurrency],
     SHUTDOWN_VIBRATION_PRESET,
   ];
 }
 
-export const SPECIAL_CONDITION_PRESETS: SpecialConditionPreset[] = getSpecialConditionPresets('300');
+export const SPECIAL_CONDITION_PRESETS: SpecialConditionPreset[] = getSpecialConditionPresets('300', 'ZAR');
+
+const PRESET_PREFIX_REGEXES: Record<string, RegExp> = {
+  'sadc-client-logistics': /^Client-Provided Cross-Border Logistics & Customs:/,
+  'lod-modelling-scope': /^3D Modelling Scope \(LOD (?:100|200|300|400)[^)]*\):/,
+  'operational-standby': /^Operational Site Standby Protocol:/,
+  'shutdown-vibration': /^Equipment Vibration & Shutdown Access:/,
+};
+
+const PRESET_KNOWN_VARIANTS: Record<string, readonly string[]> = {
+  'sadc-client-logistics': [
+    SADC_CLIENT_LOGISTICS_PRESETS.ZAR.text,
+    SADC_CLIENT_LOGISTICS_PRESETS.USD.text,
+  ],
+  'lod-modelling-scope': LOD_LEVELS.map((lvl) => LOD_MODELLING_PRESETS[lvl].text),
+  'operational-standby': [
+    OPERATIONAL_STANDBY_PRESETS.ZAR.text,
+    OPERATIONAL_STANDBY_PRESETS.USD.text,
+    LEGACY_OPERATIONAL_STANDBY_TEXT,
+  ],
+  'shutdown-vibration': [SHUTDOWN_VIBRATION_PRESET.text],
+};
+
+function splitClauseParagraphs(text: string): string[] {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return [];
+  return trimmed
+    .split(/(?:\r?\n){2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+}
+
+function getKnownVariantsForPreset(presetId: string): readonly string[] {
+  return PRESET_KNOWN_VARIANTS[presetId] ?? [];
+}
+
+function matchesPresetParagraph(paragraph: string, preset: SpecialConditionPreset): boolean {
+  const prefixRe = PRESET_PREFIX_REGEXES[preset.id];
+  if (prefixRe && prefixRe.test(paragraph)) return true;
+  if (paragraph.includes(preset.text.trim())) return true;
+  const variants = getKnownVariantsForPreset(preset.id);
+  return variants.some((variant) => paragraph === variant);
+}
+
+export function detectPresetClauseStatus(
+  currentText: string,
+  preset: SpecialConditionPreset
+): PresetClauseStatus {
+  const paragraphs = splitClauseParagraphs(currentText);
+  if (paragraphs.length === 0) return 'none';
+
+  const matching = paragraphs.filter((p) => matchesPresetParagraph(p, preset));
+  if (matching.length === 0) return 'none';
+
+  const targetText = preset.text.trim();
+  if (matching.some((p) => p === targetText)) {
+    return 'exact';
+  }
+
+  const otherVariants = getKnownVariantsForPreset(preset.id).filter((v) => v !== targetText);
+  if (matching.some((p) => otherVariants.includes(p))) {
+    return 'other_variant';
+  }
+
+  return 'custom';
+}
+
+export function detectLodClauseStatus(currentText: string, activeLod: unknown): LodClauseStatus {
+  const status = detectPresetClauseStatus(
+    currentText,
+    LOD_MODELLING_PRESETS[normalizeLodLevel(activeLod)]
+  );
+  return status === 'other_variant' ? 'other_exact' : status;
+}
+
+export function countSpecialConditionClauses(text: string): number {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return 0;
+  const paragraphs = trimmed
+    .split(/(?:\r?\n){2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (paragraphs.length > 1) return paragraphs.length;
+  return trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean).length;
+}
+
+export function syncCurrencyPresetsInText(currentText: string, nextCurrency: QuoteCurrency): string {
+  if (!currentText) return currentText;
+  const paragraphs = splitClauseParagraphs(currentText);
+  if (paragraphs.length === 0) return currentText;
+
+  const targetCurrency = normalizeCurrency(nextCurrency);
+  const sadcTarget = SADC_CLIENT_LOGISTICS_PRESETS[targetCurrency].text;
+  const sadcVariants = PRESET_KNOWN_VARIANTS['sadc-client-logistics'];
+  const standbyTarget = OPERATIONAL_STANDBY_PRESETS[targetCurrency].text;
+  const standbyVariants = PRESET_KNOWN_VARIANTS['operational-standby'];
+
+  let changed = false;
+  const updated = paragraphs.map((p) => {
+    if (sadcVariants.includes(p) && p !== sadcTarget) {
+      changed = true;
+      return sadcTarget;
+    }
+    if (standbyVariants.includes(p) && p !== standbyTarget) {
+      changed = true;
+      return standbyTarget;
+    }
+    return p;
+  });
+
+  return changed ? updated.join('\n\n') : currentText;
+}
 
 export function syncLodPresetInText(currentText: string, nextBimLevel: unknown): string {
   if (!currentText) return currentText;
+  const paragraphs = splitClauseParagraphs(currentText);
+  if (paragraphs.length === 0) return currentText;
+
   const nextText = LOD_MODELLING_PRESETS[normalizeLodLevel(nextBimLevel)].text;
-  for (const lvl of LOD_LEVELS) {
-    const existingText = LOD_MODELLING_PRESETS[lvl].text;
-    if (currentText.includes(existingText)) {
-      if (existingText === nextText) return currentText;
-      return currentText.replace(existingText, nextText);
+  const lodVariants = PRESET_KNOWN_VARIANTS['lod-modelling-scope'];
+
+  let changed = false;
+  const updated = paragraphs.map((p) => {
+    if (lodVariants.includes(p) && p !== nextText) {
+      changed = true;
+      return nextText;
     }
-  }
-  return currentText;
+    return p;
+  });
+
+  return changed ? updated.join('\n\n') : currentText;
 }
 
 export function toggleSpecialConditionPresetText(
   currentText: string,
   preset: SpecialConditionPreset
 ): string {
-  if (currentText.includes(preset.text)) {
-    return currentText
-      .replace(preset.text, '')
-      .replace(/(?:\r?\n){3,}/g, '\n\n')
-      .trim();
+  const paragraphs = splitClauseParagraphs(currentText);
+  const targetText = preset.text.trim();
+
+  if (paragraphs.some((p) => p === targetText)) {
+    return paragraphs.filter((p) => p !== targetText).join('\n\n');
   }
-  if (preset.id === 'lod-modelling-scope') {
-    const existingLod = Object.values(LOD_MODELLING_PRESETS).find(
-      (p) => p.text !== preset.text && currentText.includes(p.text)
-    );
-    if (existingLod) {
-      return currentText.replace(existingLod.text, preset.text);
+
+  const matchIndex = paragraphs.findIndex((p) => matchesPresetParagraph(p, preset));
+  if (matchIndex !== -1) {
+    let replaced = false;
+    const nextParagraphs: string[] = [];
+    for (const p of paragraphs) {
+      if (matchesPresetParagraph(p, preset)) {
+        if (!replaced) {
+          nextParagraphs.push(targetText);
+          replaced = true;
+        }
+      } else {
+        nextParagraphs.push(p);
+      }
     }
+    return nextParagraphs.join('\n\n');
   }
-  const trimmed = currentText.trim();
-  return trimmed ? `${trimmed}\n\n${preset.text}` : preset.text;
+
+  return paragraphs.length > 0 ? [...paragraphs, targetText].join('\n\n') : targetText;
 }

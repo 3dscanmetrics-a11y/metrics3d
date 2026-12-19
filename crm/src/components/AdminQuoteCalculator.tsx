@@ -5,20 +5,13 @@ import {
   Calculator,
   CheckCircle2,
   AlertCircle,
-  MapPin,
-  Truck,
-  Layers,
   Send,
   Building,
   Check,
   FileText,
-  RotateCcw,
   Plus,
   Trash2,
   ListPlus,
-  Globe,
-  ScrollText,
-  X,
 } from 'lucide-react';
 import {
   calculateEstimateRange,
@@ -28,21 +21,23 @@ import {
   type QuoteCurrency,
   type SpecialConditionPreset,
   DEFAULT_USD_RATE,
-  FNB_SWIFT_CODE,
   normalizeExchangeRate,
   normalizeLodLevel,
   convertFromZar,
   convertToZar,
   formatMoney,
   formatMoneyRange,
-  formatZeroLineStatus,
-  getSpecialConditionPresets,
+  syncCurrencyPresetsInText,
   syncLodPresetInText,
   toggleSpecialConditionPresetText,
 } from '@/lib/specialConditions';
 import { createAdminQuote, sendQuoteEmail } from '../app/actions';
 import { ClientRecord } from './ClientManagement';
 import SendEmailModal from './SendEmailModal';
+import CurrencyControlBar from './quote/CurrencyControlBar';
+import TravelToggleCard from './quote/TravelToggleCard';
+import SpecialConditionsCard from './quote/SpecialConditionsCard';
+import BreakdownPreviewTable from './quote/BreakdownPreviewTable';
 
 // Deliverables matching the public calculator 1-to-1
 const PUBLIC_DELIVERABLES = [
@@ -195,10 +190,23 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
       setManualFirmAmountDisplay(nextFirmDisplay);
     }
 
+    setSpecialConditions((prev) => syncCurrencyPresetsInText(prev, nextCurrency));
     setCurrency(nextCurrency);
   }
 
-  const activePresets = useMemo(() => getSpecialConditionPresets(bimLevel), [bimLevel]);
+  function handleExchangeRateInputChange(val: string) {
+    setExchangeRateInput(val);
+    const parsed = Number(val);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      setExchangeRate(parsed);
+    }
+  }
+
+  function handleExchangeRateCommit() {
+    const normalized = normalizeExchangeRate(exchangeRateInput);
+    setExchangeRate(normalized);
+    setExchangeRateInput(normalized.toFixed(2));
+  }
 
   function handleBimLevelChange(nextLod: string) {
     const normalized = normalizeLodLevel(nextLod);
@@ -396,99 +404,42 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
           </div>
         </div>
 
-        {/* QUOTATION MODE & CURRENCY SWITCHER CONTROLS */}
-        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto shrink-0">
-          {/* ZAR <-> USD CURRENCY TOGGLE */}
-          <div className="flex items-center p-1 bg-indigo-50 border border-indigo-200/80 rounded-xl text-xs font-bold">
-            <button
-              type="button"
-              onClick={() => handleCurrencyChange('ZAR')}
-              className={`py-2 px-3 rounded-lg transition-all cursor-pointer ${
-                currency === 'ZAR'
-                  ? 'bg-white text-slate-900 shadow-2xs font-extrabold'
-                  : 'text-indigo-700/75 hover:text-indigo-900'
-              }`}
-            >
-              ZAR (R)
-            </button>
-            <button
-              type="button"
-              onClick={() => handleCurrencyChange('USD')}
-              className={`py-2 px-3 rounded-lg transition-all cursor-pointer flex items-center space-x-1 ${
-                currency === 'USD'
-                  ? 'bg-indigo-600 text-white shadow-2xs font-extrabold'
-                  : 'text-indigo-700/75 hover:text-indigo-900'
-              }`}
-            >
-              <Globe className="w-3.5 h-3.5" />
-              <span>USD ($)</span>
-            </button>
-          </div>
-
-          <div className="flex items-center p-1 bg-gray-100 rounded-xl text-xs font-bold flex-1 sm:flex-none">
-            <button
-              type="button"
-              onClick={() => setMode('calculator')}
-              className={`flex-1 sm:flex-none py-2 px-3.5 rounded-lg transition-all flex items-center justify-center space-x-1.5 cursor-pointer ${
-                mode === 'calculator' ? 'bg-white text-orange-600 shadow-2xs font-extrabold' : 'text-gray-500 hover:text-gray-900'
-              }`}
-            >
-              <Calculator className="w-3.5 h-3.5" />
-              <span>⚡ Calculator Engine</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode('custom')}
-              className={`flex-1 sm:flex-none py-2 px-3.5 rounded-lg transition-all flex items-center justify-center space-x-1.5 cursor-pointer ${
-                mode === 'custom' ? 'bg-slate-900 text-white shadow-2xs font-extrabold' : 'text-gray-500 hover:text-gray-900'
-              }`}
-            >
-              <ListPlus className="w-3.5 h-3.5" />
-              <span>📋 Custom Bill of Quantities (BoQ)</span>
-            </button>
-          </div>
+        {/* QUOTATION MODE SWITCHER */}
+        <div className="flex items-center p-1 bg-gray-100 rounded-xl text-xs font-bold w-full sm:w-auto shrink-0">
+          <button
+            type="button"
+            onClick={() => setMode('calculator')}
+            className={`flex-1 sm:flex-none py-2 px-3.5 rounded-lg transition-all flex items-center justify-center space-x-1.5 cursor-pointer ${
+              mode === 'calculator' ? 'bg-white text-orange-600 shadow-2xs font-extrabold' : 'text-gray-500 hover:text-gray-900'
+            }`}
+          >
+            <Calculator className="w-3.5 h-3.5" />
+            <span>⚡ Calculator Engine</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('custom')}
+            className={`flex-1 sm:flex-none py-2 px-3.5 rounded-lg transition-all flex items-center justify-center space-x-1.5 cursor-pointer ${
+              mode === 'custom' ? 'bg-slate-900 text-white shadow-2xs font-extrabold' : 'text-gray-500 hover:text-gray-900'
+            }`}
+          >
+            <ListPlus className="w-3.5 h-3.5" />
+            <span>📋 Custom Bill of Quantities (BoQ)</span>
+          </button>
         </div>
       </div>
 
-      {/* USD EXCHANGE RATE & SWIFT BAR */}
-      {currency === 'USD' && (
-        <div className="mb-5 px-3.5 py-2.5 bg-indigo-50/70 border border-indigo-200 rounded-xl flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <label className="text-xs font-bold text-indigo-950 flex items-center space-x-1.5">
-              <Globe className="w-3.5 h-3.5 text-indigo-600" />
-              <span>Exchange Rate (R / USD)</span>
-            </label>
-            <div className="relative flex items-center">
-              <span className="absolute left-2.5 text-xs font-bold text-indigo-500">R</span>
-              <input
-                type="number"
-                step="0.05"
-                min="0.01"
-                value={exchangeRateInput}
-                onChange={(e) => {
-                  setExchangeRateInput(e.target.value);
-                  const parsed = Number(e.target.value);
-                  if (Number.isFinite(parsed) && parsed > 0) {
-                    setExchangeRate(parsed);
-                  }
-                }}
-                onBlur={() => {
-                  const normalized = normalizeExchangeRate(exchangeRateInput);
-                  setExchangeRate(normalized);
-                  setExchangeRateInput(normalized.toFixed(2));
-                }}
-                className="w-28 border border-indigo-300 rounded-lg pl-6 pr-2.5 py-1.5 text-xs font-bold text-indigo-950 bg-white focus:ring-2 focus:ring-indigo-500"
-              />
-            </div>
-            <span className="text-[11px] text-indigo-700 font-medium">
-              Quote renders in USD; D1 accounting stores ZAR equivalent.
-            </span>
-          </div>
-          <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold bg-white text-indigo-800 border border-indigo-200 shadow-2xs">
-            SWIFT: {FNB_SWIFT_CODE} · Non-VAT
-          </span>
-        </div>
-      )}
+      {/* CURRENCY & USD EXCHANGE RATE CONTROL BAR */}
+      <div className="mb-5">
+        <CurrencyControlBar
+          currency={currency}
+          onCurrencyChange={handleCurrencyChange}
+          exchangeRateInput={exchangeRateInput}
+          onExchangeRateInputChange={handleExchangeRateInputChange}
+          onExchangeRateCommit={handleExchangeRateCommit}
+          safeRate={safeRate}
+        />
+      </div>
 
       {message && (
         <div className="mb-4 p-4 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center justify-between text-sm text-emerald-800">
@@ -581,85 +532,17 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
           </div>
 
           {mode === 'calculator' && (
-            <div
-              className={`rounded-xl border p-3 transition-colors ${
-                includeTravel ? 'border-orange-200 bg-orange-50/40' : 'border-gray-200 bg-gray-50/70'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center space-x-1.5">
-                  <Truck className={`w-3.5 h-3.5 shrink-0 ${includeTravel ? 'text-orange-600' : 'text-gray-400'}`} />
-                  <span className="text-xs font-semibold text-gray-800">Travel &amp; Accommodation</span>
-                </div>
-                <div className="flex items-center space-x-2">
-                  <span
-                    className={`text-[10px] font-bold uppercase tracking-wider ${
-                      includeTravel ? 'text-orange-600' : 'text-gray-400'
-                    }`}
-                  >
-                    {includeTravel ? 'On' : 'Off'}
-                  </span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={includeTravel}
-                    aria-label="Include Travel & Accommodation"
-                    onClick={() => setIncludeTravel((prev) => !prev)}
-                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-orange-500 focus:ring-offset-1 ${
-                      includeTravel ? 'bg-orange-600' : 'bg-gray-300'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                        includeTravel ? 'translate-x-[18px]' : 'translate-x-0.5'
-                      }`}
-                    />
-                  </button>
-                </div>
-              </div>
-
-              {!includeTravel ? (
-                <p className="text-[11px] text-gray-500 mt-1.5">
-                  Off — excluded from quote total &amp; PDF breakdown
-                </p>
-              ) : (
-                <div className="mt-2.5 space-y-1.5">
-                  <label className="block text-[11px] font-semibold text-gray-700">
-                    Amount ({currency})
-                  </label>
-                  <div className="relative flex items-center">
-                    <span className="absolute left-3 text-xs text-gray-500 font-bold pointer-events-none">
-                      {currency === 'USD' ? 'USD' : 'R'}
-                    </span>
-                    <input
-                      type="number"
-                      min={0}
-                      step={currency === 'USD' ? 50 : 100}
-                      value={travelDisplay === 0 ? '' : travelDisplay}
-                      onChange={(e) => {
-                        const val = Math.max(0, Number(e.target.value) || 0);
-                        setTravelAccommodationCost(
-                          currency === 'USD' ? convertToZar(val, 'USD', safeRate) : val
-                        );
-                      }}
-                      placeholder="0"
-                      className={`w-full border border-gray-300 rounded-lg ${
-                        currency === 'USD' ? 'pl-11' : 'pl-7'
-                      } pr-3 py-2 text-xs font-bold text-gray-900 bg-white focus:ring-2 focus:ring-orange-500`}
-                    />
-                  </div>
-                  <p className="text-[10px] text-gray-500">
-                    {travelAccommodationCost === 0
-                      ? currency === 'USD'
-                        ? 'Enter USD travel allowance (at USD 0.00 it shows as "Included" — toggle Off if covered by Client)'
-                        : 'Local Gauteng / JHB site — shown as "Included" on quote'
-                      : `+${formatMoney(travelDisplay, currency)} surcharge added to quote${
-                          currency === 'USD' ? ` (≈ ${formatMoney(travelAccommodationCost, 'ZAR')})` : ''
-                        }`}
-                  </p>
-                </div>
-              )}
-            </div>
+            <TravelToggleCard
+              includeTravel={includeTravel}
+              onToggle={setIncludeTravel}
+              travelDisplay={travelDisplay}
+              travelZar={travelAccommodationCost}
+              currency={currency}
+              safeRate={safeRate}
+              onTravelDisplayChange={(val) =>
+                setTravelAccommodationCost(currency === 'USD' ? convertToZar(val, 'USD', safeRate) : val)
+              }
+            />
           )}
         </div>
 
@@ -1010,114 +893,33 @@ export default function AdminQuoteCalculator({ clients }: { clients: ClientRecor
             )}
 
             {/* PROJECT-SPECIFIC SPECIAL CONDITIONS CARD (SECTION 11 — OPTIONAL) */}
-            <div className="border border-slate-200 rounded-xl bg-slate-50/70 p-3.5 mb-4 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <ScrollText className="w-3.5 h-3.5 text-orange-600 shrink-0" />
-                  <h5 className="text-[11px] font-bold text-slate-800 uppercase tracking-wider">
-                    Project-Specific Special Conditions (Section 11 — Optional)
-                  </h5>
-                  {mode === 'custom' && (
-                    <select
-                      aria-label="Custom BoQ Modelling LOD Level"
-                      title="Select LOD level for Modelling Scope preset"
-                      value={bimLevel}
-                      onChange={(e) => handleBimLevelChange(e.target.value)}
-                      className="border border-orange-300 bg-orange-50/80 text-orange-900 rounded-md px-1.5 py-0.5 text-[10px] font-bold focus:ring-2 focus:ring-orange-500 cursor-pointer"
-                    >
-                      <option value="100">LOD 100</option>
-                      <option value="200">LOD 200</option>
-                      <option value="300">LOD 300</option>
-                      <option value="400">LOD 400</option>
-                    </select>
-                  )}
-                </div>
-                {specialConditions.trim().length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setSpecialConditions('')}
-                    className="text-[10px] font-bold text-rose-600 hover:text-rose-700 inline-flex items-center space-x-0.5 cursor-pointer"
-                  >
-                    <X className="w-3 h-3" />
-                    <span>Clear</span>
-                  </button>
-                )}
-              </div>
-
-              <div className="flex flex-wrap gap-1.5">
-                {activePresets.map((preset) => {
-                  const isActive = specialConditions.includes(preset.text);
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      title={preset.shortDesc}
-                      onClick={() => toggleSpecialConditionPreset(preset)}
-                      className={`text-[10px] font-bold px-2.5 py-1 rounded-full border transition-all inline-flex items-center space-x-1 cursor-pointer ${
-                        isActive
-                          ? 'bg-emerald-50 text-emerald-800 border-emerald-300 shadow-2xs'
-                          : 'bg-white text-slate-700 border-slate-300 hover:border-orange-400 hover:text-orange-700'
-                      }`}
-                    >
-                      {isActive ? <Check className="w-3 h-3 text-emerald-600" /> : <span>+</span>}
-                      <span>{preset.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <textarea
-                rows={4}
-                value={specialConditions}
-                onChange={(e) => setSpecialConditions(e.target.value)}
-                placeholder="Optional project-specific clauses (e.g. client-covered SADC travel, DGDA customs clearance, LOD modelling scope exclusions, standby rate). Printed as Section 11 above the Signature Block on the Quote PDF."
-                className="w-full border border-gray-300 rounded-lg px-2.5 py-2 text-[11px] bg-white text-gray-800 focus:ring-2 focus:ring-orange-500"
+            <div className="mb-4">
+              <SpecialConditionsCard
+                mode={mode}
+                bimLevel={bimLevel}
+                onBimLevelChange={handleBimLevelChange}
+                hasBimDeliverable={selectedDelivs.has('bim')}
+                currency={currency}
+                specialConditions={specialConditions}
+                onSpecialConditionsChange={setSpecialConditions}
+                onTogglePreset={toggleSpecialConditionPreset}
+                compact
               />
             </div>
 
             {/* LIVE TABLE PREVIEW (CALCULATOR OR CUSTOM BOQ) */}
-            <div className="border border-gray-200 rounded-xl overflow-hidden bg-white shadow-2xs mb-4">
-              <div className="bg-slate-900 text-white px-3 py-2 flex items-center justify-between text-[11px] font-bold">
-                <span>{mode === 'custom' ? 'Rendered BoQ PDF Table' : 'PDF Itemised Scope Breakdown'}</span>
-                {mode === 'calculator' && isCustomPrice && (
-                  <span className="text-[10px] text-orange-400">
-                    Scaled ({formatMoney(effectiveCalculatorDisplay, currency)})
-                  </span>
-                )}
-              </div>
-              <div className="divide-y divide-gray-100 text-[11px]">
-                {mode === 'custom' ? (
-                  customItems.map((line, idx) => (
-                    <div key={idx} className="px-3 py-1.5 flex items-center justify-between">
-                      <span className="text-gray-700 font-medium truncate pr-2">
-                        {line.quantity}× {line.description || 'Custom Line Item'}
-                      </span>
-                      <span className={line.total === 0 ? 'font-medium text-gray-500' : 'font-bold text-gray-900'}>
-                        {line.total === 0 ? formatZeroLineStatus(line.description) : formatMoney(line.total, currency)}
-                      </span>
-                    </div>
-                  ))
-                ) : (
-                  itemizedLines.map((line, idx) => (
-                    <div key={idx} className="px-3 py-1.5 flex items-center justify-between">
-                      <span className="text-gray-600 truncate pr-2">{line.label}</span>
-                      <span className={line.amount === 0 ? 'font-medium text-gray-500' : 'font-bold text-gray-900'}>
-                        {line.amount === 0 ? 'Included' : formatMoney(line.amount, currency)}
-                      </span>
-                    </div>
-                  ))
-                )}
-              </div>
-              <div className="bg-orange-600 text-white px-3 py-2 flex items-center justify-between font-bold text-xs">
-                <span>Grand Total Quote Amount ({currency})</span>
-                <span>{formatMoney(effectiveTotalDisplay, currency)}</span>
-              </div>
-              {currency === 'USD' && (
-                <div className="bg-slate-50 border-t border-gray-100 px-3 py-1.5 flex items-center justify-between text-[10px] text-slate-600 font-medium">
-                  <span>ZAR Accounting Equivalent @ R {safeRate.toFixed(2)}/USD</span>
-                  <span className="font-bold text-slate-800">≈ {formatMoney(effectiveTotalZar, 'ZAR')}</span>
-                </div>
-              )}
+            <div className="mb-4">
+              <BreakdownPreviewTable
+                mode={mode}
+                currency={currency}
+                safeRate={safeRate}
+                customItems={customItems}
+                itemizedLines={itemizedLines}
+                effectiveTotalDisplay={effectiveTotalDisplay}
+                effectiveTotalZar={effectiveTotalZar}
+                isManualOverride={isCustomPrice}
+                compact
+              />
             </div>
 
             {mode === 'calculator' && (

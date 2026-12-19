@@ -1,11 +1,18 @@
 import { calculateEstimateRange, DEFAULT_PRICING } from './pricing';
 import {
   type QuoteCurrency,
+  convertFromZar,
   convertToZar,
   normalizeCurrency,
   normalizeExchangeRate,
   parseBooleanFlag,
 } from './specialConditions';
+
+export function formatInvoiceRef(id: unknown): string {
+  const raw = String(id || '').trim().replace(/^INV[-_]?/i, '');
+  const clean = raw || '00000000';
+  return `INV-${clean.slice(0, 8).toUpperCase()}`;
+}
 
 export interface CalculatorQuoteInput {
   leadId: string;
@@ -33,6 +40,54 @@ export interface StructuredInvoice {
   subtotalZar: number;
   taxZar: number;
   totalZar: number;
+}
+
+export interface ResolvedInvoiceDisplayAmounts {
+  currency: QuoteCurrency;
+  exchangeRate: number;
+  totalDisplay: number;
+  paidDisplay: number;
+  balanceDisplay: number;
+}
+
+export interface InvoiceDisplayAmountInput {
+  currency?: unknown;
+  exchangeRate?: unknown;
+  exchange_rate?: unknown;
+  amount?: unknown;
+  amountPaid?: unknown;
+  amount_paid?: unknown;
+  amountDisplay?: unknown;
+  amount_display?: unknown;
+  status?: unknown;
+}
+
+/**
+ * Single source of truth for resolving an invoice's display-currency totals, paid amount,
+ * and remaining balance across UI, server actions, and PDF statements.
+ */
+export function resolveInvoiceDisplayAmounts(
+  inv: InvoiceDisplayAmountInput | null | undefined
+): ResolvedInvoiceDisplayAmounts {
+  const currency = normalizeCurrency(inv?.currency);
+  const exchangeRate = normalizeExchangeRate(inv?.exchangeRate ?? inv?.exchange_rate);
+  const totalZar = Math.round(Number(inv?.amount || 0) * 100) / 100;
+  const rawPaidZar = Number(inv?.amountPaid ?? inv?.amount_paid ?? 0);
+  const isPaidStatus = String(inv?.status || '').toUpperCase() === 'PAID';
+  const paidZar = isPaidStatus
+    ? totalZar
+    : Math.min(totalZar, Math.max(0, Math.round(rawPaidZar * 100) / 100));
+  const rawAmountDisplay = Number(inv?.amountDisplay ?? inv?.amount_display ?? 0);
+  const totalDisplay =
+    currency === 'USD' && rawAmountDisplay > 0
+      ? Math.round(rawAmountDisplay * 100) / 100
+      : convertFromZar(totalZar, currency, exchangeRate);
+  const isPaid = isPaidStatus || (totalZar > 0 && paidZar >= totalZar);
+  const paidDisplay = isPaid
+    ? totalDisplay
+    : Math.min(totalDisplay, convertFromZar(paidZar, currency, exchangeRate));
+  const balanceDisplay = Math.max(0, Math.round((totalDisplay - paidDisplay) * 100) / 100);
+  return { currency, exchangeRate, totalDisplay, paidDisplay, balanceDisplay };
 }
 
 export interface ResolvedLeadPricingInputs {
@@ -289,7 +344,7 @@ export function generateInvoiceLineItems(q: CalculatorQuoteInput): StructuredInv
       totalZar: (q.fieldDays || 1) * 12500,
     },
     {
-      description: `Point Cloud Scoping & Processing (${q.processDays || 1} CAD/processing days)`,
+      description: `Point Cloud Registration, Alignment & Delivery (.E57 / .RCP / .LAS) (${q.processDays || 1} CAD/processing days)`,
       quantity: q.processDays || 1,
       unitPriceZar: 8500, // ZAR 8,500 / processing day
       totalZar: (q.processDays || 1) * 8500,
@@ -300,7 +355,7 @@ export function generateInvoiceLineItems(q: CalculatorQuoteInput): StructuredInv
     const extraKm = q.distanceKm - 30;
     const travelTotal = Math.round(extraKm * 18.5 * 2);
     items.push({
-      description: `Travel & Mobilization (${extraKm} km beyond 30km Johannesburg radius @ R18.50/km roundtrip)`,
+      description: `Travel & Mobilisation (${extraKm} km beyond 30km Johannesburg radius @ R18.50/km roundtrip)`,
       quantity: 1,
       unitPriceZar: travelTotal,
       totalZar: travelTotal,

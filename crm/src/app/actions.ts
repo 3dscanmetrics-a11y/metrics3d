@@ -6,7 +6,13 @@ import { randomUUID } from 'crypto';
 import { generateQuotePDF, generateTaxInvoicePDF, generateClientStatementPDF } from '@/lib/pdf';
 import { Resend } from 'resend';
 import { calculateEstimateRange, DEFAULT_PRICING } from '@/lib/pricing';
-import { generateInvoiceLineItems, getLeadBreakdownItems, resolveLeadPricingInputs } from '@/lib/financials';
+import {
+  formatInvoiceRef,
+  generateInvoiceLineItems,
+  getLeadBreakdownItems,
+  resolveInvoiceDisplayAmounts,
+  resolveLeadPricingInputs,
+} from '@/lib/financials';
 import {
   DEFAULT_USD_RATE,
   FNB_SWIFT_CODE,
@@ -45,6 +51,45 @@ async function persistInvoiceReminderRecipients(
         "INSERT INTO ai_automation_logs (id, entity_type, entity_id, action_type, status, result_json) VALUES (?, 'invoice', ?, 'REMINDER_RECIPIENTS', 'CONFIGURED', ?)"
       )
       .bind(randomUUID(), invoiceId, JSON.stringify({ emails, updatedAt: new Date().toISOString() })),
+  ]);
+}
+
+async function persistInvoiceCurrencyMeta(
+  db: CloudflareEnv['DB'],
+  invoiceId: string,
+  currency: QuoteCurrency,
+  exchangeRate: number,
+  amountDisplay?: number
+) {
+  const safeCurrency = normalizeCurrency(currency);
+  const safeRate = normalizeExchangeRate(exchangeRate);
+  const cleanDisplay =
+    safeCurrency === 'USD' &&
+    amountDisplay != null &&
+    Number.isFinite(Number(amountDisplay)) &&
+    Number(amountDisplay) > 0
+      ? Math.round(Number(amountDisplay) * 100) / 100
+      : undefined;
+
+  await db.batch([
+    db
+      .prepare("DELETE FROM ai_automation_logs WHERE entity_type = 'invoice' AND entity_id = ? AND action_type = 'INVOICE_CURRENCY_META'")
+      .bind(invoiceId),
+    db
+      .prepare(
+        "INSERT INTO ai_automation_logs (id, entity_type, entity_id, action_type, status, result_json) VALUES (?, 'invoice', ?, 'INVOICE_CURRENCY_META', ?, ?)"
+      )
+      .bind(
+        randomUUID(),
+        invoiceId,
+        safeCurrency,
+        JSON.stringify({
+          currency: safeCurrency,
+          exchangeRate: safeRate,
+          ...(cleanDisplay !== undefined ? { amountDisplay: cleanDisplay } : {}),
+          updatedAt: new Date().toISOString(),
+        })
+      ),
   ]);
 }
 
@@ -91,29 +136,6 @@ function resolveQuoteDisplayTotal(lead: any): { currency: QuoteCurrency; display
       ? Math.round(firmAmountDisplay * 100) / 100
       : convertFromZar(quoteTotalZar, currency, exchangeRate);
   return { currency, displayTotal };
-}
-
-function resolveInvoiceDisplayAmounts(inv: any): {
-  currency: QuoteCurrency;
-  exchangeRate: number;
-  totalDisplay: number;
-  paidDisplay: number;
-  balanceDisplay: number;
-} {
-  const currency = normalizeCurrency(inv?.currency);
-  const exchangeRate = normalizeExchangeRate(inv?.exchangeRate);
-  const totalZar = Number(inv?.amount || 0);
-  const paidZar = Number(inv?.amountPaid || 0);
-  const totalDisplay =
-    currency === 'USD' && Number(inv?.amountDisplay) > 0
-      ? Math.round(Number(inv.amountDisplay) * 100) / 100
-      : convertFromZar(totalZar, currency, exchangeRate);
-  const isPaid = String(inv?.status || '').toUpperCase() === 'PAID';
-  const paidDisplay = isPaid
-    ? totalDisplay
-    : Math.min(totalDisplay, convertFromZar(paidZar, currency, exchangeRate));
-  const balanceDisplay = Math.max(0, Math.round((totalDisplay - paidDisplay) * 100) / 100);
-  return { currency, exchangeRate, totalDisplay, paidDisplay, balanceDisplay };
 }
 
 export async function getLeads() {
@@ -283,17 +305,57 @@ export async function getInvoices() {
         ? targetStage
         : null;
 
+    const currencyMetaLogs = invLogs.filter((l) => String(l.action_type) === 'INVOICE_CURRENCY_META');
+    const latestCurrencyMeta =
+      currencyMetaLogs.length > 0 ? currencyMetaLogs[currencyMetaLogs.length - 1] : null;
+    let metaCurrency: QuoteCurrency | null = null;
+    let metaExchangeRate: number | null = null;
+    let metaAmountDisplay: number | undefined = undefined;
+    if (latestCurrencyMeta) {
+      try {
+        const parsed = JSON.parse(String(latestCurrencyMeta.result_json || '{}')) as {
+          currency?: unknown;
+          exchangeRate?: unknown;
+          amountDisplay?: unknown;
+        };
+        metaCurrency = normalizeCurrency(parsed?.currency ?? latestCurrencyMeta.status);
+        metaExchangeRate = normalizeExchangeRate(parsed?.exchangeRate);
+        if (
+          parsed?.amountDisplay != null &&
+          Number.isFinite(Number(parsed.amountDisplay)) &&
+          Number(parsed.amountDisplay) > 0
+        ) {
+          metaAmountDisplay = Math.round(Number(parsed.amountDisplay) * 100) / 100;
+        }
+      } catch {
+        metaCurrency = normalizeCurrency(latestCurrencyMeta.status);
+        metaExchangeRate = DEFAULT_USD_RATE;
+      }
+    }
+
     const resolvedLead = lead ? resolveLeadPricingInputs(lead) : null;
-    const invCurrency: QuoteCurrency = resolvedLead?.currency ?? 'ZAR';
-    const invExchangeRate = resolvedLead?.exchangeRate ?? DEFAULT_USD_RATE;
-    const invAmountDisplay =
-      resolvedLead &&
-      resolvedLead.currency === 'USD' &&
-      resolvedLead.firmAmountDisplay &&
-      resolvedLead.firmAmountDisplay > 0 &&
-      Math.abs(invAmount - Number(lead?.quoteTotal || 0)) < 1
-        ? resolvedLead.firmAmountDisplay
-        : undefined;
+    const invCurrency: QuoteCurrency = metaCurrency ?? resolvedLead?.currency ?? 'ZAR';
+    const invExchangeRate = metaExchangeRate ?? resolvedLead?.exchangeRate ?? DEFAULT_USD_RATE;
+    let invAmountDisplay: number | undefined = undefined;
+    if (invCurrency === 'USD') {
+      if (metaCurrency === 'USD') {
+        if (
+          metaAmountDisplay &&
+          metaAmountDisplay > 0 &&
+          Math.abs(invAmount - convertToZar(metaAmountDisplay, 'USD', invExchangeRate)) <= 1
+        ) {
+          invAmountDisplay = metaAmountDisplay;
+        }
+      } else if (
+        resolvedLead &&
+        resolvedLead.currency === 'USD' &&
+        resolvedLead.firmAmountDisplay &&
+        resolvedLead.firmAmountDisplay > 0 &&
+        Math.abs(invAmount - Number(lead?.quoteTotal || 0)) < 1
+      ) {
+        invAmountDisplay = resolvedLead.firmAmountDisplay;
+      }
+    }
 
     invoices.push({
       ...row,
@@ -407,18 +469,37 @@ export async function updateInvoice(formData: FormData) {
 
   await db.prepare('DELETE FROM invoice_items WHERE invoice_id = ?').bind(id).run();
 
+  const hasCurrencyField = formData.has('currency');
+  const currency = normalizeCurrency(formData.get('currency'));
+  const exchangeRate = normalizeExchangeRate(formData.get('exchangeRate'));
+  const rawAmountDisplay = Number(formData.get('amountDisplay'));
+  const amountDisplay =
+    currency === 'USD' && Number.isFinite(rawAmountDisplay) && rawAmountDisplay > 0
+      ? Math.round(rawAmountDisplay * 100) / 100
+      : undefined;
+
   for (const item of items) {
     const qty = Number(item.quantity || 1);
     const unitPrice = Number(item.unitPriceZar || 0);
-    const lineTotal = Number(item.totalZar || (qty * unitPrice));
+    const lineTotal = item.totalZar != null ? Number(item.totalZar) : qty * unitPrice;
     await db
       .prepare('INSERT INTO invoice_items (id, invoice_id, description, quantity, unit_price_zar, total_zar) VALUES (?, ?, ?, ?, ?, ?)')
       .bind(randomUUID(), id, item.description || 'Line Item', qty, unitPrice, lineTotal)
       .run();
   }
 
+  if (hasCurrencyField) {
+    await persistInvoiceCurrencyMeta(db, id, currency, exchangeRate, amountDisplay);
+  }
+
   revalidatePath('/');
-  return { success: true, amount, amountPaid, status: finalStatus };
+  return {
+    success: true,
+    amount,
+    amountPaid,
+    status: finalStatus,
+    ...(hasCurrencyField ? { currency, exchangeRate, amountDisplay } : {}),
+  };
 }
 
 export async function createStandaloneInvoice(formData: FormData) {
@@ -442,7 +523,25 @@ export async function createStandaloneInvoice(formData: FormData) {
     items = [];
   }
 
-  const amount = items.reduce((sum, i) => sum + Number(i.totalZar || (Number(i.quantity || 1) * Number(i.unitPriceZar || 0))), 0);
+  const currency = normalizeCurrency(formData.get('currency'));
+  const exchangeRate = normalizeExchangeRate(formData.get('exchangeRate'));
+  const rawAmountDisplay = Number(formData.get('amountDisplay'));
+  const amountDisplay =
+    currency === 'USD' && Number.isFinite(rawAmountDisplay) && rawAmountDisplay > 0
+      ? Math.round(rawAmountDisplay * 100) / 100
+      : undefined;
+
+  const amount =
+    Math.round(
+      items.reduce(
+        (sum, i) =>
+          sum +
+          (i.totalZar != null
+            ? Number(i.totalZar)
+            : Number(i.quantity || 1) * Number(i.unitPriceZar || 0)),
+        0
+      ) * 100
+    ) / 100;
   let amountPaid = Math.max(0, Number(formData.get('amountPaid')) || 0);
   let finalStatus = rawStatus;
   if (rawStatus === 'PAID') {
@@ -468,11 +567,15 @@ export async function createStandaloneInvoice(formData: FormData) {
   for (const item of items) {
     const qty = Number(item.quantity || 1);
     const unitPrice = Number(item.unitPriceZar || 0);
-    const lineTotal = Number(item.totalZar || (qty * unitPrice));
+    const lineTotal = item.totalZar != null ? Number(item.totalZar) : qty * unitPrice;
     await db
       .prepare('INSERT INTO invoice_items (id, invoice_id, description, quantity, unit_price_zar, total_zar) VALUES (?, ?, ?, ?, ?, ?)')
       .bind(randomUUID(), invoiceId, item.description || 'Service Line Item', qty, unitPrice, lineTotal)
       .run();
+  }
+
+  if (currency === 'USD') {
+    await persistInvoiceCurrencyMeta(db, invoiceId, 'USD', exchangeRate, amountDisplay);
   }
 
   if (clientEmail || clientName) {
@@ -629,7 +732,7 @@ export async function sendCustomInvoiceEmail(formData: FormData) {
 
   if (process.env.RESEND_API_KEY) {
     const resend = new Resend(process.env.RESEND_API_KEY);
-    const invRef = `INV-${String(inv.id).slice(0, 8).toUpperCase()}`;
+    const invRef = formatInvoiceRef(inv.id);
     const projectTitle = String(inv.project || '3D Scanning Services');
     const {
       currency: invCurrency,
@@ -695,7 +798,7 @@ export async function sendInvoiceEmail(invoiceId: string) {
   const pdfBuffer = await generateTaxInvoicePDF(inv);
   if (process.env.RESEND_API_KEY) {
     const resend = new Resend(process.env.RESEND_API_KEY);
-    const invRef = `INV-${String(inv.id).slice(0, 8).toUpperCase()}`;
+    const invRef = formatInvoiceRef(inv.id);
     const projectTitle = String(inv.project || '3D Scanning Services');
     const {
       currency: invCurrency,
@@ -771,6 +874,16 @@ export async function duplicateInvoice(invoiceId: string) {
       .prepare('INSERT INTO invoice_items (id, invoice_id, description, quantity, unit_price_zar, total_zar) VALUES (?, ?, ?, ?, ?, ?)')
       .bind(randomUUID(), newId, item.description, item.quantity, item.unitPriceZar, item.totalZar)
       .run();
+  }
+
+  if (inv.currency === 'USD') {
+    await persistInvoiceCurrencyMeta(
+      db,
+      newId,
+      'USD',
+      normalizeExchangeRate(inv.exchangeRate),
+      inv.amountDisplay
+    );
   }
 
   revalidatePath('/');
@@ -923,7 +1036,7 @@ export async function sendInvoiceReminder(
   }
 
   if (recipientList.length === 0) {
-    throw new Error(`No valid reminder email address configured for invoice INV-${String(inv.id).slice(0, 8).toUpperCase()}`);
+    throw new Error(`No valid reminder email address configured for invoice ${formatInvoiceRef(inv.id)}`);
   }
 
   const totalAmount = Number(inv.amount || 0);
@@ -948,7 +1061,7 @@ export async function sendInvoiceReminder(
           ? 'STAGE_7_DAYS'
           : 'STAGE_DUE');
 
-  const invRef = `INV-${String(inv.id).slice(0, 8).toUpperCase()}`;
+  const invRef = formatInvoiceRef(inv.id);
   const projectScope = String(inv.project || '3D Laser Scanning Services').trim();
   const dueDateDisplay = new Date(inv.dueDate || Date.now()).toLocaleDateString('en-ZA', {
     year: 'numeric',
@@ -1497,6 +1610,15 @@ export async function syncInvoiceForLead(db: CloudflareEnv['DB'], leadId: string
       .bind(randomUUID(), invoiceId, item.description, item.quantity, item.unitPriceZar, item.totalZar)
       .run();
   }
+
+  const resolvedLead = resolveLeadPricingInputs(lead);
+  await persistInvoiceCurrencyMeta(
+    db,
+    invoiceId,
+    resolvedLead.currency,
+    resolvedLead.exchangeRate,
+    resolvedLead.currency === 'USD' ? resolvedLead.firmAmountDisplay : undefined
+  );
 
   return invoiceId;
 }

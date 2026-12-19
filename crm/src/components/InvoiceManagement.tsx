@@ -41,6 +41,17 @@ import {
   isValidStrictEmail,
   parseReminderEmailList,
 } from '../lib/emailValidation';
+import { formatInvoiceRef, resolveInvoiceDisplayAmounts } from '../lib/financials';
+import {
+  type QuoteCurrency,
+  DEFAULT_USD_RATE,
+  FNB_SWIFT_CODE,
+  normalizeCurrency,
+  normalizeExchangeRate,
+  convertFromZar,
+  convertToZar,
+  formatMoney,
+} from '../lib/specialConditions';
 
 export interface InvoiceItem {
   id?: string;
@@ -48,6 +59,14 @@ export interface InvoiceItem {
   quantity: number;
   unitPriceZar: number;
   totalZar: number;
+}
+
+interface DraftInvoiceItem {
+  id?: string;
+  description: string;
+  quantity: number;
+  unitPrice: number;
+  total: number;
 }
 
 export interface InvoiceRecord {
@@ -65,6 +84,9 @@ export interface InvoiceRecord {
   project: string;
   amount: number;
   amountPaid?: number;
+  currency?: QuoteCurrency;
+  exchangeRate?: number;
+  amountDisplay?: number;
   status: string;
   createdAt: string;
   dueDate?: string;
@@ -76,6 +98,176 @@ export interface InvoiceRecord {
   lastReminderStage?: string;
   nextDueStage?: string | null;
   items?: InvoiceItem[];
+}
+
+function convertZarItemsToDraft(
+  items: InvoiceItem[],
+  currency: QuoteCurrency,
+  exchangeRate: number,
+  targetDisplayTotal?: number
+): DraftInvoiceItem[] {
+  if (currency !== 'USD') {
+    return items.map((item) => {
+      const qty = Number(item.quantity || 1);
+      const unitPrice = Math.round(Number(item.unitPriceZar || 0) * 100) / 100;
+      const total =
+        item.totalZar != null
+          ? Math.round(Number(item.totalZar) * 100) / 100
+          : Math.round(qty * unitPrice * 100) / 100;
+      return {
+        id: item.id,
+        description: item.description,
+        quantity: qty,
+        unitPrice,
+        total,
+      };
+    });
+  }
+
+  const safeRate = normalizeExchangeRate(exchangeRate);
+  const totalZar = items.reduce((s, it) => s + Number(it.totalZar || 0), 0);
+  const expectedDisplayTotal =
+    targetDisplayTotal != null && targetDisplayTotal > 0
+      ? Math.round(targetDisplayTotal * 100) / 100
+      : convertFromZar(totalZar, 'USD', safeRate);
+
+  const nonZeroCount = items.filter((it) => Number(it.totalZar || 0) > 0).length;
+  let runningDisplay = 0;
+  let processedNonZero = 0;
+
+  return items.map((item) => {
+    const qty = Number(item.quantity || 1);
+    const lineZar = Number(item.totalZar || 0);
+    const unitZar = Number(item.unitPriceZar ?? (qty > 0 ? lineZar / qty : lineZar));
+
+    if (lineZar === 0) {
+      return {
+        id: item.id,
+        description: item.description,
+        quantity: qty,
+        unitPrice: 0,
+        total: 0,
+      };
+    }
+
+    processedNonZero++;
+    let lineDisplay = convertFromZar(lineZar, 'USD', safeRate);
+    let unitDisplay = convertFromZar(unitZar, 'USD', safeRate);
+    runningDisplay = Math.round((runningDisplay + lineDisplay) * 100) / 100;
+
+    if (processedNonZero === nonZeroCount) {
+      const diff = Math.round((expectedDisplayTotal - runningDisplay) * 100) / 100;
+      if (diff !== 0 && Math.abs(diff) <= 0.5) {
+        lineDisplay = Math.round((lineDisplay + diff) * 100) / 100;
+        if (qty > 0) {
+          unitDisplay = Math.round((lineDisplay / qty) * 100) / 100;
+        }
+      }
+    }
+
+    return {
+      id: item.id,
+      description: item.description,
+      quantity: qty,
+      unitPrice: unitDisplay,
+      total: lineDisplay,
+    };
+  });
+}
+
+function convertDraftItemsToZar(
+  items: DraftInvoiceItem[],
+  currency: QuoteCurrency,
+  exchangeRate: number
+): {
+  zarItems: InvoiceItem[];
+  totalZar: number;
+  nativeTotal: number;
+  amountDisplay?: number;
+} {
+  const safeRate = normalizeExchangeRate(exchangeRate);
+  const nativeTotal =
+    Math.round(
+      items.reduce(
+        (sum, it) => sum + Math.round((Number(it.quantity) || 0) * (Number(it.unitPrice) || 0) * 100) / 100,
+        0
+      ) * 100
+    ) / 100;
+
+  if (currency !== 'USD') {
+    const zarItems: InvoiceItem[] = items.map((it) => {
+      const qty = Number(it.quantity) || 0;
+      const unitPriceZar = Math.round((Number(it.unitPrice) || 0) * 100) / 100;
+      const totalZar = Math.round(qty * unitPriceZar * 100) / 100;
+      return {
+        ...(it.id ? { id: it.id } : {}),
+        description: it.description,
+        quantity: qty,
+        unitPriceZar,
+        totalZar,
+      };
+    });
+    const totalZar = Math.round(zarItems.reduce((sum, i) => sum + i.totalZar, 0) * 100) / 100;
+    return { zarItems, totalZar, nativeTotal: totalZar, amountDisplay: undefined };
+  }
+
+  const targetTotalZar = convertToZar(nativeTotal, 'USD', safeRate);
+  const zarItems: InvoiceItem[] = items.map((it) => {
+    const qty = Number(it.quantity) || 0;
+    const lineNative = Math.round(qty * (Number(it.unitPrice) || 0) * 100) / 100;
+    const totalZar = convertToZar(lineNative, 'USD', safeRate);
+    const unitPriceZar =
+      qty > 0
+        ? Math.round((totalZar / qty) * 100) / 100
+        : convertToZar(Number(it.unitPrice) || 0, 'USD', safeRate);
+    return {
+      ...(it.id ? { id: it.id } : {}),
+      description: it.description,
+      quantity: qty,
+      unitPriceZar,
+      totalZar,
+    };
+  });
+
+  const sumZar = Math.round(zarItems.reduce((sum, i) => sum + i.totalZar, 0) * 100) / 100;
+  const diff = Math.round((targetTotalZar - sumZar) * 100) / 100;
+  if (Math.abs(diff) > 0 && Math.abs(diff) <= 0.5) {
+    for (let i = zarItems.length - 1; i >= 0; i--) {
+      if (zarItems[i].totalZar > 0) {
+        zarItems[i].totalZar = Math.round((zarItems[i].totalZar + diff) * 100) / 100;
+        if (zarItems[i].quantity > 0) {
+          zarItems[i].unitPriceZar = Math.round((zarItems[i].totalZar / zarItems[i].quantity) * 100) / 100;
+        }
+        break;
+      }
+    }
+  }
+
+  const finalTotalZar = Math.round(zarItems.reduce((sum, i) => sum + i.totalZar, 0) * 100) / 100;
+  return { zarItems, totalZar: finalTotalZar, nativeTotal, amountDisplay: nativeTotal };
+}
+
+function convertDraftItemsCurrency(
+  items: DraftInvoiceItem[],
+  fromCurrency: QuoteCurrency,
+  toCurrency: QuoteCurrency,
+  exchangeRate: number
+): DraftInvoiceItem[] {
+  if (fromCurrency === toCurrency) return items;
+  const safeRate = normalizeExchangeRate(exchangeRate);
+  return items.map((item) => {
+    const qty = Number(item.quantity) || 0;
+    const nextUnitPrice =
+      toCurrency === 'USD'
+        ? convertFromZar(item.unitPrice, 'USD', safeRate)
+        : convertToZar(item.unitPrice, 'USD', safeRate);
+    const nextTotal = Math.round(qty * nextUnitPrice * 100) / 100;
+    return {
+      ...item,
+      unitPrice: nextUnitPrice,
+      total: nextTotal,
+    };
+  });
 }
 
 function getEffectiveReminderEmails(inv: InvoiceRecord): string[] {
@@ -138,9 +330,12 @@ export default function InvoiceManagement({
   const [newPaymentTerms, setNewPaymentTerms] = useState('30 Days');
   const [newProject, setNewProject] = useState('');
   const [newStatus, setNewStatus] = useState('UNPAID');
+  const [newCurrency, setNewCurrency] = useState<QuoteCurrency>('ZAR');
+  const [newExchangeRate, setNewExchangeRate] = useState<number>(DEFAULT_USD_RATE);
+  const [newExchangeRateInput, setNewExchangeRateInput] = useState<string>(DEFAULT_USD_RATE.toFixed(2));
   const [newAmountPaid, setNewAmountPaid] = useState<number>(0);
-  const [newItems, setNewItems] = useState<InvoiceItem[]>([
-    { description: '3D Laser Scanning Site Fieldwork', quantity: 1, unitPriceZar: 12500, totalZar: 12500 },
+  const [newItems, setNewItems] = useState<DraftInvoiceItem[]>([
+    { description: '3D Laser Scanning Site Fieldwork', quantity: 1, unitPrice: 12500, total: 12500 },
   ]);
 
   // Edit Invoice Form State
@@ -152,8 +347,11 @@ export default function InvoiceManagement({
   const [editPaymentTerms, setEditPaymentTerms] = useState('30 Days');
   const [editProject, setEditProject] = useState('');
   const [editStatus, setEditStatus] = useState('UNPAID');
+  const [editCurrency, setEditCurrency] = useState<QuoteCurrency>('ZAR');
+  const [editExchangeRate, setEditExchangeRate] = useState<number>(DEFAULT_USD_RATE);
+  const [editExchangeRateInput, setEditExchangeRateInput] = useState<string>(DEFAULT_USD_RATE.toFixed(2));
   const [editAmountPaid, setEditAmountPaid] = useState<number>(0);
-  const [editItems, setEditItems] = useState<InvoiceItem[]>([]);
+  const [editItems, setEditItems] = useState<DraftInvoiceItem[]>([]);
 
   // Filter Invoices
   const filteredInvoices = useMemo(() => {
@@ -161,7 +359,8 @@ export default function InvoiceManagement({
       const matchSearch =
         (inv.clientName || '').toLowerCase().includes(search.toLowerCase()) ||
         (inv.project || '').toLowerCase().includes(search.toLowerCase()) ||
-        (inv.id || '').toLowerCase().includes(search.toLowerCase());
+        (inv.id || '').toLowerCase().includes(search.toLowerCase()) ||
+        formatInvoiceRef(inv.id).toLowerCase().includes(search.toLowerCase());
 
       const isPaidStatus = (inv.status || '').toUpperCase() === 'PAID';
       const isOverdueInv = !isPaidStatus && Number(inv.daysOverdue || 0) > 0;
@@ -201,7 +400,12 @@ export default function InvoiceManagement({
       .catch((err) => console.error('[AutoReminder Check]', err));
   }, [dueRemindersCount, router]);
 
-  // Financial Metrics
+  // Financial Metrics (strictly ZAR-normalized accounting base)
+  const hasUsdInvoices = useMemo(
+    () => invoices.some((i) => normalizeCurrency(i.currency) === 'USD'),
+    [invoices]
+  );
+
   const metrics = useMemo(() => {
     const totalInvoiced = invoices.reduce((sum, i) => sum + (i.amount || 0), 0);
     const paidRevenue = invoices.reduce((sum, i) => {
@@ -213,8 +417,50 @@ export default function InvoiceManagement({
     return { totalInvoiced, paidRevenue, unpaidAR, count: invoices.length };
   }, [invoices]);
 
+  // Commit ROE draft inputs cleanly on blur, Enter, currency toggle, or submit
+  function commitNewExchangeRate(raw?: string): number {
+    const committed = normalizeExchangeRate(raw ?? newExchangeRateInput);
+    setNewExchangeRate(committed);
+    setNewExchangeRateInput(committed.toFixed(2));
+    return committed;
+  }
+
+  function commitEditExchangeRate(raw?: string): number {
+    const committed = normalizeExchangeRate(raw ?? editExchangeRateInput);
+    setEditExchangeRate(committed);
+    setEditExchangeRateInput(committed.toFixed(2));
+    return committed;
+  }
+
+  // Toggle Currency in Create Modal (converts existing draft items & amountPaid cleanly)
+  function handleNewCurrencyToggle(nextCurrency: QuoteCurrency) {
+    if (nextCurrency === newCurrency) return;
+    const rate = commitNewExchangeRate();
+    setNewItems((prev) => convertDraftItemsCurrency(prev, newCurrency, nextCurrency, rate));
+    setNewAmountPaid((prev) =>
+      nextCurrency === 'USD'
+        ? convertFromZar(prev, 'USD', rate)
+        : convertToZar(prev, 'USD', rate)
+    );
+    setNewCurrency(nextCurrency);
+  }
+
+  // Toggle Currency in Edit Modal (converts existing draft items & amountPaid cleanly)
+  function handleEditCurrencyToggle(nextCurrency: QuoteCurrency) {
+    if (nextCurrency === editCurrency) return;
+    const rate = commitEditExchangeRate();
+    setEditItems((prev) => convertDraftItemsCurrency(prev, editCurrency, nextCurrency, rate));
+    setEditAmountPaid((prev) =>
+      nextCurrency === 'USD'
+        ? convertFromZar(prev, 'USD', rate)
+        : convertToZar(prev, 'USD', rate)
+    );
+    setEditCurrency(nextCurrency);
+  }
+
   // Open Edit Modal
   function handleOpenEdit(inv: InvoiceRecord) {
+    const resolved = resolveInvoiceDisplayAmounts(inv);
     setEditingInvoice(inv);
     setEditClientName(inv.clientName || '');
     setEditClientEmail(inv.clientEmail || '');
@@ -224,8 +470,11 @@ export default function InvoiceManagement({
     setEditPaymentTerms(inv.paymentTerms || '30 Days');
     setEditProject(inv.project || '');
     setEditStatus(inv.status || 'UNPAID');
-    setEditAmountPaid(inv.amountPaid || 0);
-    const existingItems =
+    setEditCurrency(resolved.currency);
+    setEditExchangeRate(resolved.exchangeRate);
+    setEditExchangeRateInput(resolved.exchangeRate.toFixed(2));
+    setEditAmountPaid(resolved.paidDisplay);
+    const existingZarItems: InvoiceItem[] =
       Array.isArray(inv.items) && inv.items.length > 0
         ? inv.items.map((i) => ({ ...i }))
         : [
@@ -236,7 +485,14 @@ export default function InvoiceManagement({
               totalZar: inv.amount || 0,
             },
           ];
-    setEditItems(existingItems);
+    setEditItems(
+      convertZarItemsToDraft(
+        existingZarItems,
+        resolved.currency,
+        resolved.exchangeRate,
+        resolved.totalDisplay
+      )
+    );
   }
 
   // Handle Save Edit
@@ -247,10 +503,33 @@ export default function InvoiceManagement({
     setMessage(null);
 
     try {
-      const calcTotal = editItems.reduce(
-        (sum, i) => sum + (Number(i.totalZar) || Number(i.quantity || 1) * Number(i.unitPriceZar || 0)),
-        0
+      const safeRate = commitEditExchangeRate();
+      const { zarItems, totalZar, nativeTotal, amountDisplay } = convertDraftItemsToZar(
+        editItems,
+        editCurrency,
+        safeRate
       );
+      const wasPreviouslyPaid = String(editingInvoice.status || '').toUpperCase() === 'PAID';
+      const previousTotalZar = Number(editingInvoice.amount || 0);
+      const previousPaidZar = Number(editingInvoice.amountPaid ?? editingInvoice.amount ?? 0);
+      const totalIncreased = totalZar > previousTotalZar + 0.01;
+      const userRaisedPaidToNewTotal =
+        nativeTotal > 0 && Number(editAmountPaid) >= nativeTotal - 0.005;
+
+      let effectiveStatus = editStatus;
+      let amountPaidZar: number;
+      let downgradedFromPaid = false;
+
+      if (wasPreviouslyPaid && totalIncreased && editStatus === 'PAID' && !userRaisedPaidToNewTotal) {
+        amountPaidZar = Math.min(totalZar, Math.max(0, previousPaidZar));
+        effectiveStatus = amountPaidZar > 0 ? 'PARTIAL' : 'UNPAID';
+        downgradedFromPaid = true;
+      } else {
+        const isPaidFull = editStatus === 'PAID' || userRaisedPaidToNewTotal;
+        amountPaidZar = isPaidFull
+          ? totalZar
+          : Math.min(totalZar, convertToZar(Math.max(0, Number(editAmountPaid) || 0), editCurrency, safeRate));
+      }
 
       const fd = new FormData();
       fd.set('id', editingInvoice.id);
@@ -261,10 +540,15 @@ export default function InvoiceManagement({
       fd.set('clientVat', editClientVat);
       fd.set('paymentTerms', editPaymentTerms);
       fd.set('project', editProject);
-      fd.set('status', editStatus);
-      fd.set('amountPaid', String(editAmountPaid));
-      fd.set('amount', String(calcTotal));
-      fd.set('items', JSON.stringify(editItems));
+      fd.set('status', effectiveStatus);
+      fd.set('amountPaid', String(amountPaidZar));
+      fd.set('amount', String(totalZar));
+      fd.set('items', JSON.stringify(zarItems));
+      fd.set('currency', editCurrency);
+      fd.set('exchangeRate', String(safeRate));
+      if (editCurrency === 'USD' && amountDisplay !== undefined) {
+        fd.set('amountDisplay', String(amountDisplay));
+      }
 
       const res = await updateInvoice(fd);
       setInvoices((prev) =>
@@ -279,15 +563,23 @@ export default function InvoiceManagement({
                 clientVat: editClientVat,
                 paymentTerms: editPaymentTerms,
                 project: editProject,
-                amount: res.amount ?? calcTotal,
-                amountPaid: res.amountPaid ?? editAmountPaid,
-                status: res.status ?? editStatus,
-                items: editItems,
+                amount: res.amount ?? totalZar,
+                amountPaid: res.amountPaid ?? amountPaidZar,
+                currency: editCurrency,
+                exchangeRate: safeRate,
+                amountDisplay: editCurrency === 'USD' ? amountDisplay : undefined,
+                status: res.status ?? effectiveStatus,
+                items: zarItems,
               }
             : inv
         )
       );
-      setMessage(`Invoice INV-${editingInvoice.id.slice(0, 8).toUpperCase()} updated successfully!`);
+      const invRef = formatInvoiceRef(editingInvoice.id);
+      setMessage(
+        downgradedFromPaid
+          ? `Invoice ${invRef} updated — status adjusted to PARTIALLY PAID to preserve previous payment and reflect the new balance.`
+          : `Invoice ${invRef} updated successfully!`
+      );
       setEditingInvoice(null);
       router.refresh();
     } catch (err: any) {
@@ -307,6 +599,18 @@ export default function InvoiceManagement({
     setError(null);
 
     try {
+      const safeRate = commitNewExchangeRate();
+      const { zarItems, totalZar, nativeTotal, amountDisplay } = convertDraftItemsToZar(
+        newItems,
+        newCurrency,
+        safeRate
+      );
+      const isPaidFull =
+        newStatus === 'PAID' || (nativeTotal > 0 && Number(newAmountPaid) >= nativeTotal - 0.005);
+      const amountPaidZar = isPaidFull
+        ? totalZar
+        : Math.min(totalZar, convertToZar(Math.max(0, Number(newAmountPaid) || 0), newCurrency, safeRate));
+
       const fd = new FormData();
       fd.set('clientName', newClientName);
       fd.set('clientEmail', newClientEmail);
@@ -316,12 +620,36 @@ export default function InvoiceManagement({
       fd.set('paymentTerms', newPaymentTerms);
       fd.set('project', newProject || '3D Laser Scanning Services');
       fd.set('status', newStatus);
-      fd.set('amountPaid', String(newAmountPaid));
-      fd.set('items', JSON.stringify(newItems));
+      fd.set('amountPaid', String(amountPaidZar));
+      fd.set('items', JSON.stringify(zarItems));
+      fd.set('currency', newCurrency);
+      fd.set('exchangeRate', String(safeRate));
+      if (newCurrency === 'USD' && amountDisplay !== undefined) {
+        fd.set('amountDisplay', String(amountDisplay));
+      }
 
       await createStandaloneInvoice(fd);
-      setMessage('New Standalone Invoice created successfully!');
+      setMessage(
+        newCurrency === 'USD'
+          ? `New Standalone USD Invoice (${formatMoney(nativeTotal, 'USD')}) created successfully!`
+          : 'New Standalone Invoice created successfully!'
+      );
       setIsCreatingNew(false);
+      setNewClientName('');
+      setNewClientEmail('');
+      setNewClientPhone('');
+      setNewClientAddress('');
+      setNewClientVat('');
+      setNewProject('');
+      setNewPaymentTerms('30 Days');
+      setNewCurrency('ZAR');
+      setNewExchangeRate(DEFAULT_USD_RATE);
+      setNewExchangeRateInput(DEFAULT_USD_RATE.toFixed(2));
+      setNewAmountPaid(0);
+      setNewStatus('UNPAID');
+      setNewItems([
+        { description: '3D Laser Scanning Site Fieldwork', quantity: 1, unitPrice: 12500, total: 12500 },
+      ]);
       router.refresh();
     } catch (err: any) {
       setError(err.message || 'Failed to create invoice');
@@ -339,7 +667,23 @@ export default function InvoiceManagement({
     setMessage(null);
 
     try {
-      const res = await recordInvoicePayment(recordPaymentInvoice.id, Number(paymentAmountInput) || 0, paymentMode);
+      const resolved = resolveInvoiceDisplayAmounts(recordPaymentInvoice);
+      const inputDisplay = Math.max(0, Number(paymentAmountInput) || 0);
+      const previewPaidDisplay = Math.min(
+        resolved.totalDisplay,
+        paymentMode === 'set'
+          ? inputDisplay
+          : Math.round((resolved.paidDisplay + inputDisplay) * 100) / 100
+      );
+      const isFullPayment =
+        resolved.totalDisplay > 0 && previewPaidDisplay >= resolved.totalDisplay - 0.005;
+
+      const submitMode: 'set' | 'add' = isFullPayment ? 'set' : paymentMode;
+      const submitAmountZar = isFullPayment
+        ? recordPaymentInvoice.amount
+        : convertToZar(inputDisplay, resolved.currency, resolved.exchangeRate);
+
+      const res = await recordInvoicePayment(recordPaymentInvoice.id, submitAmountZar, submitMode);
       setInvoices((prev) =>
         prev.map((inv) =>
           inv.id === recordPaymentInvoice.id
@@ -347,8 +691,13 @@ export default function InvoiceManagement({
             : inv
         )
       );
+      const updatedDisplay = resolveInvoiceDisplayAmounts({
+        ...recordPaymentInvoice,
+        amountPaid: res.amountPaid,
+        status: res.status,
+      });
       setMessage(
-        `Updated payment for INV-${recordPaymentInvoice.id.slice(0, 8).toUpperCase()} — Total Paid: ${formatZAR(res.amountPaid)} (${res.status === 'PARTIAL' ? 'PARTIALLY PAID' : res.status})`
+        `Updated payment for ${formatInvoiceRef(recordPaymentInvoice.id)} — Total Paid: ${formatMoney(updatedDisplay.paidDisplay, updatedDisplay.currency)}${updatedDisplay.currency === 'USD' ? ` (≈ ${formatZAR(res.amountPaid)})` : ''} (${res.status === 'PARTIAL' ? 'PARTIALLY PAID' : res.status})`
       );
       setRecordPaymentInvoice(null);
       router.refresh();
@@ -484,7 +833,7 @@ export default function InvoiceManagement({
     if (!finalEmails) return;
 
     const inv = reminderModalInvoice;
-    const invNo = `INV-${inv.id.slice(0, 8).toUpperCase()}`;
+    const invNo = formatInvoiceRef(inv.id);
 
     setReminderActionLoading('save');
     setReminderModalError(null);
@@ -522,7 +871,7 @@ export default function InvoiceManagement({
     if (!finalEmails) return;
 
     const inv = reminderModalInvoice;
-    const invNo = `INV-${inv.id.slice(0, 8).toUpperCase()}`;
+    const invNo = formatInvoiceRef(inv.id);
 
     setReminderActionLoading('send');
     setSendingId(inv.id);
@@ -573,7 +922,7 @@ export default function InvoiceManagement({
     try {
       await toggleInvoiceAutoRemind(inv.id, nextVal);
       setMessage(
-        `Automated reminders ${nextVal ? 'ENABLED' : 'PAUSED'} for INV-${inv.id.slice(0, 8).toUpperCase()} (${inv.project}).`
+        `Automated reminders ${nextVal ? 'ENABLED' : 'PAUSED'} for ${formatInvoiceRef(inv.id)} (${inv.project}).`
       );
       router.refresh();
     } catch (err: any) {
@@ -642,6 +991,10 @@ export default function InvoiceManagement({
       setNewClientAddress([found.billingStreet, found.billingCity, found.billingPostalCode].filter(Boolean).join(', ') || '');
       setNewClientVat(found.vatNumber || found.taxNumber || '');
       setNewPaymentTerms(found.paymentTerms || '30 Days');
+      const targetCurrency = normalizeCurrency(found.currency);
+      if (targetCurrency !== newCurrency) {
+        handleNewCurrencyToggle(targetCurrency);
+      }
     }
   }
 
@@ -650,19 +1003,34 @@ export default function InvoiceManagement({
       {/* Top Banner & Quick Metrics */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-2xs">
-          <div className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Total Invoiced (AR)</div>
+          <div className="text-xs font-semibold text-gray-500 uppercase tracking-wider">
+            Total Invoiced (AR)
+            {hasUsdInvoices && (
+              <span className="ml-1 text-[9px] font-medium normal-case text-gray-400">(ZAR Accounting Base)</span>
+            )}
+          </div>
           <div className="text-xl font-black text-gray-900 mt-1">{formatZAR(metrics.totalInvoiced)}</div>
           <div className="text-[10px] text-gray-400 mt-0.5">{metrics.count} total billing documents</div>
         </div>
 
         <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-2xs">
-          <div className="text-xs font-semibold text-emerald-600 uppercase tracking-wider">Collected Revenue</div>
+          <div className="text-xs font-semibold text-emerald-600 uppercase tracking-wider">
+            Collected Revenue
+            {hasUsdInvoices && (
+              <span className="ml-1 text-[9px] font-medium normal-case text-emerald-600/75">(ZAR Accounting Base)</span>
+            )}
+          </div>
           <div className="text-xl font-black text-emerald-700 mt-1">{formatZAR(metrics.paidRevenue)}</div>
           <div className="text-[10px] text-emerald-600 font-medium mt-0.5">Paid & Cleared Funds</div>
         </div>
 
         <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-2xs">
-          <div className="text-xs font-semibold text-amber-600 uppercase tracking-wider">Pending Accounts Receivable</div>
+          <div className="text-xs font-semibold text-amber-600 uppercase tracking-wider">
+            Pending Accounts Receivable
+            {hasUsdInvoices && (
+              <span className="ml-1 text-[9px] font-medium normal-case text-amber-600/75">(ZAR Accounting Base)</span>
+            )}
+          </div>
           <div className="text-xl font-black text-amber-700 mt-1">{formatZAR(metrics.unpaidAR)}</div>
           <div className="text-[10px] text-amber-600 font-medium mt-0.5">Outstanding Invoices</div>
         </div>
@@ -763,22 +1131,29 @@ export default function InvoiceManagement({
                 Client & Project Scope
               </th>
               <th className="px-3.5 py-3 text-left text-[11px] font-bold text-gray-500 uppercase tracking-wider">
-                Amount (ZAR)
+                {hasUsdInvoices ? 'Amount' : 'Amount (ZAR)'}
               </th>
               <th className="px-3.5 py-3 text-left text-[11px] font-bold text-gray-500 uppercase tracking-wider">
                 Issued & Due Date
               </th>
               <th className="px-3.5 py-3 text-right text-[11px] font-bold text-gray-500 uppercase tracking-wider">
-                QuickBooks Actions
+                Invoice Actions
               </th>
             </tr>
           </thead>
           <tbody className="bg-white divide-y divide-gray-200">
             {filteredInvoices.map((inv) => {
-              const invNo = `INV-${inv.id.slice(0, 8).toUpperCase()}`;
+              const invNo = formatInvoiceRef(inv.id);
               const isPaid = (inv.status || '').toUpperCase() === 'PAID';
               const isPartial = (inv.status || '').toUpperCase() === 'PARTIAL' || (inv.status || '').toUpperCase() === 'PARTIALLY PAID';
               const amountPaid = Number(inv.amountPaid || 0);
+              const {
+                currency: invCurrency,
+                totalDisplay,
+                paidDisplay,
+                balanceDisplay,
+              } = resolveInvoiceDisplayAmounts(inv);
+              const isUsd = invCurrency === 'USD';
               const daysOverdue = Number(inv.daysOverdue || 0);
               const isOverdue = !isPaid && daysOverdue > 0;
               const autoRemindEnabled = inv.autoRemind !== false;
@@ -789,7 +1164,14 @@ export default function InvoiceManagement({
               return (
                 <tr key={inv.id} className="hover:bg-gray-50 transition-colors">
                   <td className="px-3.5 py-3 align-middle">
-                    <div className="font-mono font-bold text-gray-900 text-xs">{invNo}</div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono font-bold text-gray-900 text-xs">{invNo}</span>
+                      {isUsd && (
+                        <span className="inline-block px-1.5 py-0.5 text-[9px] font-extrabold rounded-full bg-indigo-100 text-indigo-800 border border-indigo-200">
+                          USD
+                        </span>
+                      )}
+                    </div>
                     <div className="flex flex-wrap items-center gap-1 mt-1">
                       <span
                         className={`inline-block px-2 py-0.5 text-[9px] font-extrabold rounded-full ${
@@ -845,11 +1227,22 @@ export default function InvoiceManagement({
                     </div>
                   </td>
                   <td className="px-3.5 py-3 align-middle whitespace-nowrap">
-                    <div className="font-black text-gray-900 text-xs">{formatZAR(inv.amount)}</div>
-                    {amountPaid > 0 && !isPaid && (
+                    <div className="font-black text-gray-900 text-xs">
+                      {formatMoney(totalDisplay, invCurrency)}
+                    </div>
+                    {isUsd && (
+                      <div className="text-[10px] text-gray-400 font-medium">
+                        ≈ {formatZAR(inv.amount)}
+                      </div>
+                    )}
+                    {paidDisplay > 0 && !isPaid && (
                       <div className="text-[10px] space-y-0.5 mt-0.5">
-                        <div className="text-emerald-700 font-bold">Paid: {formatZAR(amountPaid)}</div>
-                        <div className="text-amber-800 font-extrabold">Bal: {formatZAR(Math.max(0, inv.amount - amountPaid))}</div>
+                        <div className="text-emerald-700 font-bold">
+                          Paid: {formatMoney(paidDisplay, invCurrency)}
+                        </div>
+                        <div className="text-amber-800 font-extrabold">
+                          Bal: {formatMoney(balanceDisplay, invCurrency)}
+                        </div>
                       </div>
                     )}
                   </td>
@@ -879,7 +1272,7 @@ export default function InvoiceManagement({
                     <div className="flex flex-wrap items-center justify-end gap-1 max-w-[330px] ml-auto">
                       {/* PDF View */}
                       <a
-                        href={`/api/invoices/${inv.id}/pdf?v=${amountPaid}_${inv.status}_${inv.amount}`}
+                        href={`/api/invoices/${inv.id}/pdf?v=${amountPaid}_${inv.status}_${inv.amount}_${invCurrency}_${inv.exchangeRate || ''}`}
                         target="_blank"
                         rel="noopener noreferrer"
                         title="View PDF Invoice Document"
@@ -891,7 +1284,7 @@ export default function InvoiceManagement({
 
                       {/* Project Statement PDF View */}
                       <a
-                        href={`/api/invoices/${inv.id}/statement/pdf?v=${amountPaid}_${inv.status}_${inv.amount}`}
+                        href={`/api/invoices/${inv.id}/statement/pdf?v=${amountPaid}_${inv.status}_${inv.amount}_${invCurrency}_${inv.exchangeRate || ''}`}
                         target="_blank"
                         rel="noopener noreferrer"
                         title={`Generate Project Statement of Account for: ${inv.project}`}
@@ -930,9 +1323,8 @@ export default function InvoiceManagement({
                         type="button"
                         onClick={() => {
                           setRecordPaymentInvoice(inv);
-                          const currentPaidVal = Number(inv.amountPaid || 0);
                           setPaymentMode('set');
-                          setPaymentAmountInput(currentPaidVal > 0 ? currentPaidVal : inv.amount);
+                          setPaymentAmountInput(paidDisplay > 0 ? paidDisplay : totalDisplay);
                         }}
                         title="Record or Update Deposit / Partial Payment"
                         className="bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold border border-amber-200 px-2 py-1 rounded-md text-[11px] transition-colors cursor-pointer inline-flex items-center space-x-1"
@@ -1023,19 +1415,95 @@ export default function InvoiceManagement({
       </div>
 
       {/* EDIT INVOICE MODAL */}
-      {editingInvoice && (
+      {editingInvoice && (() => {
+        const editNativeTotal =
+          Math.round(
+            editItems.reduce(
+              (sum, i) => sum + Math.round((Number(i.quantity) || 0) * (Number(i.unitPrice) || 0) * 100) / 100,
+              0
+            ) * 100
+          ) / 100;
+        const editSafeRate = normalizeExchangeRate(editExchangeRate);
+        const editZarEquivalent =
+          editCurrency === 'USD'
+            ? convertToZar(editNativeTotal, 'USD', editSafeRate)
+            : editNativeTotal;
+
+        return (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white rounded-2xl border border-gray-200 shadow-2xl max-w-3xl w-full p-6 space-y-6 my-8">
             <div className="flex items-center justify-between border-b border-gray-100 pb-4">
               <div>
                 <h3 className="text-lg font-black text-gray-900">
-                  Edit Invoice: <span className="font-mono text-orange-600">INV-{editingInvoice.id.slice(0, 8).toUpperCase()}</span>
+                  Edit Invoice: <span className="font-mono text-orange-600">{formatInvoiceRef(editingInvoice.id)}</span>
                 </h3>
-                <p className="text-xs text-gray-500">Modify client details, scope parameters, line items, and payment status.</p>
+                <p className="text-xs text-gray-500">Modify client details, billing currency, scope parameters, line items, and payment status.</p>
               </div>
               <button onClick={() => setEditingInvoice(null)} className="p-1.5 text-gray-400 hover:text-gray-600 rounded-lg cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
+            </div>
+
+            {/* Currency & Exchange Rate Bar */}
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <span className="text-xs font-bold text-slate-700">Invoice Currency</span>
+                <div className="inline-flex rounded-lg bg-slate-200/80 p-0.5">
+                  {(['ZAR', 'USD'] as QuoteCurrency[]).map((curr) => (
+                    <button
+                      key={curr}
+                      type="button"
+                      onClick={() => handleEditCurrencyToggle(curr)}
+                      className={`px-3 py-1 rounded-md text-xs font-extrabold transition-colors cursor-pointer ${
+                        editCurrency === curr
+                          ? curr === 'USD'
+                            ? 'bg-indigo-600 text-white shadow-2xs'
+                            : 'bg-slate-900 text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {curr}
+                    </button>
+                  ))}
+                </div>
+                {editCurrency === 'USD' && (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200">
+                    SWIFT: {FNB_SWIFT_CODE}
+                  </span>
+                )}
+              </div>
+
+              {editCurrency === 'USD' && (
+                <div className="flex items-center gap-2">
+                  <label className="text-[11px] font-bold text-slate-600 whitespace-nowrap">
+                    ROE (R/USD):
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={editExchangeRateInput}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setEditExchangeRateInput(raw);
+                      const n = Number(raw);
+                      if (raw.trim() !== '' && Number.isFinite(n) && n >= 0.01) {
+                        setEditExchangeRate(normalizeExchangeRate(n));
+                      }
+                    }}
+                    onBlur={() => commitEditExchangeRate()}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitEditExchangeRate();
+                      }
+                    }}
+                    className="w-24 border border-indigo-300 rounded-lg px-2 py-1 text-xs font-bold text-right bg-white focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <span className="text-[10px] text-amber-700 font-semibold whitespace-nowrap">
+                    Verify spot rate
+                  </span>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1072,7 +1540,7 @@ export default function InvoiceManagement({
               </div>
 
               <div className="sm:col-span-2">
-                <label className="block text-xs font-bold text-gray-700 mb-1">Physical / Billing Address (SA Invoice Requirement)</label>
+                <label className="block text-xs font-bold text-gray-700 mb-1">Physical / Billing Address (Billing / Tax Requirement)</label>
                 <input
                   type="text"
                   value={editClientAddress}
@@ -1127,12 +1595,8 @@ export default function InvoiceManagement({
                   onChange={(e) => {
                     const nextSt = e.target.value;
                     setEditStatus(nextSt);
-                    const calcTot = editItems.reduce(
-                      (sum, i) => sum + (Number(i.quantity || 1) * Number(i.unitPriceZar || 0)),
-                      0
-                    );
                     if (nextSt === 'PAID') {
-                      setEditAmountPaid(calcTot);
+                      setEditAmountPaid(editNativeTotal);
                     } else if (nextSt === 'UNPAID') {
                       setEditAmountPaid(0);
                     }
@@ -1148,7 +1612,9 @@ export default function InvoiceManagement({
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">Deposit / Amount Paid (ZAR)</label>
+                <label className="block text-xs font-bold text-gray-700 mb-1">
+                  Deposit / Amount Paid ({editCurrency})
+                </label>
                 <input
                   type="number"
                   step="0.01"
@@ -1157,11 +1623,7 @@ export default function InvoiceManagement({
                   onChange={(e) => {
                     const val = Math.max(0, Number(e.target.value) || 0);
                     setEditAmountPaid(val);
-                    const calcTot = editItems.reduce(
-                      (sum, i) => sum + (Number(i.quantity || 1) * Number(i.unitPriceZar || 0)),
-                      0
-                    );
-                    if (val >= calcTot && calcTot > 0) {
+                    if (val >= editNativeTotal && editNativeTotal > 0) {
                       setEditStatus('PAID');
                     } else if (val > 0) {
                       setEditStatus('PARTIAL');
@@ -1178,11 +1640,11 @@ export default function InvoiceManagement({
             {/* Line Items Editor */}
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <h4 className="text-xs font-extrabold text-gray-900 uppercase tracking-wider">Itemized Scope & Line Items</h4>
+                <h4 className="text-xs font-extrabold text-gray-900 uppercase tracking-wider">Itemised Scope & Line Items</h4>
                 <button
                   type="button"
                   onClick={() =>
-                    setEditItems([...editItems, { description: 'New Service Line Item', quantity: 1, unitPriceZar: 0, totalZar: 0 }])
+                    setEditItems([...editItems, { description: 'New Service Line Item', quantity: 1, unitPrice: 0, total: 0 }])
                   }
                   className="text-xs font-bold text-orange-600 hover:text-orange-700 inline-flex items-center space-x-1 cursor-pointer"
                 >
@@ -1197,14 +1659,14 @@ export default function InvoiceManagement({
                     <tr>
                       <th className="px-3 py-2 text-left font-bold text-gray-600">Item Description</th>
                       <th className="px-3 py-2 text-center font-bold text-gray-600 w-16">Qty</th>
-                      <th className="px-3 py-2 text-right font-bold text-gray-600 w-32">Unit Price (ZAR)</th>
-                      <th className="px-3 py-2 text-right font-bold text-gray-600 w-32">Amount (ZAR)</th>
+                      <th className="px-3 py-2 text-right font-bold text-gray-600 w-32">Unit Price ({editCurrency})</th>
+                      <th className="px-3 py-2 text-right font-bold text-gray-600 w-32">Amount ({editCurrency})</th>
                       <th className="px-2 py-2 w-10"></th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100 bg-white">
                     {editItems.map((item, idx) => {
-                      const lineTot = (Number(item.quantity) || 1) * (Number(item.unitPriceZar) || 0);
+                      const lineTot = Math.round((Number(item.quantity) || 0) * (Number(item.unitPrice) || 0) * 100) / 100;
                       return (
                         <tr key={idx}>
                           <td className="p-2">
@@ -1213,7 +1675,7 @@ export default function InvoiceManagement({
                               value={item.description}
                               onChange={(e) => {
                                 const copy = [...editItems];
-                                copy[idx].description = e.target.value;
+                                copy[idx] = { ...copy[idx], description: e.target.value };
                                 setEditItems(copy);
                               }}
                               className="w-full border border-gray-300 rounded-md px-2 py-1 text-xs focus:ring-1 focus:ring-orange-500"
@@ -1226,8 +1688,12 @@ export default function InvoiceManagement({
                               value={item.quantity}
                               onChange={(e) => {
                                 const copy = [...editItems];
-                                copy[idx].quantity = Number(e.target.value);
-                                copy[idx].totalZar = copy[idx].quantity * copy[idx].unitPriceZar;
+                                const nextQty = Number(e.target.value);
+                                copy[idx] = {
+                                  ...copy[idx],
+                                  quantity: nextQty,
+                                  total: Math.round(nextQty * copy[idx].unitPrice * 100) / 100,
+                                };
                                 setEditItems(copy);
                               }}
                               className="w-full border border-gray-300 rounded-md px-2 py-1 text-xs text-center focus:ring-1 focus:ring-orange-500"
@@ -1236,18 +1702,23 @@ export default function InvoiceManagement({
                           <td className="p-2">
                             <input
                               type="number"
-                              value={item.unitPriceZar}
+                              step="0.01"
+                              value={item.unitPrice}
                               onChange={(e) => {
                                 const copy = [...editItems];
-                                copy[idx].unitPriceZar = Number(e.target.value);
-                                copy[idx].totalZar = copy[idx].quantity * copy[idx].unitPriceZar;
+                                const nextPrice = Number(e.target.value);
+                                copy[idx] = {
+                                  ...copy[idx],
+                                  unitPrice: nextPrice,
+                                  total: Math.round(copy[idx].quantity * nextPrice * 100) / 100,
+                                };
                                 setEditItems(copy);
                               }}
                               className="w-full border border-gray-300 rounded-md px-2 py-1 text-xs text-right focus:ring-1 focus:ring-orange-500"
                             />
                           </td>
                           <td className="p-2 text-right font-bold text-gray-900">
-                            {formatZAR(lineTot)}
+                            {formatMoney(lineTot, editCurrency)}
                           </td>
                           <td className="p-2 text-center">
                             <button
@@ -1271,15 +1742,17 @@ export default function InvoiceManagement({
               {/* Real-time Subtotal */}
               <div className="flex justify-end pt-2">
                 <div className="text-right">
-                  <span className="text-xs text-gray-500 font-semibold">Updated Total Amount Due: </span>
-                  <span className="text-base font-black text-gray-900 ml-2">
-                    {formatZAR(
-                      editItems.reduce(
-                        (sum, i) => sum + (Number(i.quantity || 1) * Number(i.unitPriceZar || 0)),
-                        0
-                      )
-                    )}
-                  </span>
+                  <div>
+                    <span className="text-xs text-gray-500 font-semibold">Updated Total Amount Due: </span>
+                    <span className="text-base font-black text-gray-900 ml-2">
+                      {formatMoney(editNativeTotal, editCurrency)}
+                    </span>
+                  </div>
+                  {editCurrency === 'USD' && (
+                    <div className="text-[11px] text-indigo-700 font-semibold mt-0.5">
+                      ≈ {formatZAR(editZarEquivalent)} ZAR accounting equivalent (at R {editSafeRate.toFixed(2)}/USD)
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -1304,20 +1777,97 @@ export default function InvoiceManagement({
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* CREATE NEW STANDALONE INVOICE MODAL */}
-      {isCreatingNew && (
+      {isCreatingNew && (() => {
+        const newNativeTotal =
+          Math.round(
+            newItems.reduce(
+              (sum, i) => sum + Math.round((Number(i.quantity) || 0) * (Number(i.unitPrice) || 0) * 100) / 100,
+              0
+            ) * 100
+          ) / 100;
+        const newSafeRate = normalizeExchangeRate(newExchangeRate);
+        const newZarEquivalent =
+          newCurrency === 'USD'
+            ? convertToZar(newNativeTotal, 'USD', newSafeRate)
+            : newNativeTotal;
+
+        return (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white rounded-2xl border border-gray-200 shadow-2xl max-w-3xl w-full p-6 space-y-6 my-8">
             <div className="flex items-center justify-between border-b border-gray-100 pb-4">
               <div>
                 <h3 className="text-lg font-black text-gray-900">Create New Billing Invoice</h3>
-                <p className="text-xs text-gray-500">Generate a custom invoice from scratch or select an existing client profile.</p>
+                <p className="text-xs text-gray-500">Generate a custom ZAR or USD invoice from scratch or select an existing client profile.</p>
               </div>
               <button onClick={() => setIsCreatingNew(false)} className="p-1.5 text-gray-400 hover:text-gray-600 rounded-lg cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
+            </div>
+
+            {/* Currency & Exchange Rate Bar */}
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <span className="text-xs font-bold text-slate-700">Billing Currency</span>
+                <div className="inline-flex rounded-lg bg-slate-200/80 p-0.5">
+                  {(['ZAR', 'USD'] as QuoteCurrency[]).map((curr) => (
+                    <button
+                      key={curr}
+                      type="button"
+                      onClick={() => handleNewCurrencyToggle(curr)}
+                      className={`px-3 py-1 rounded-md text-xs font-extrabold transition-colors cursor-pointer ${
+                        newCurrency === curr
+                          ? curr === 'USD'
+                            ? 'bg-indigo-600 text-white shadow-2xs'
+                            : 'bg-slate-900 text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {curr}
+                    </button>
+                  ))}
+                </div>
+                {newCurrency === 'USD' && (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200">
+                    SWIFT: {FNB_SWIFT_CODE}
+                  </span>
+                )}
+              </div>
+
+              {newCurrency === 'USD' && (
+                <div className="flex items-center gap-2">
+                  <label className="text-[11px] font-bold text-slate-600 whitespace-nowrap">
+                    ROE (R/USD):
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={newExchangeRateInput}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setNewExchangeRateInput(raw);
+                      const n = Number(raw);
+                      if (raw.trim() !== '' && Number.isFinite(n) && n >= 0.01) {
+                        setNewExchangeRate(normalizeExchangeRate(n));
+                      }
+                    }}
+                    onBlur={() => commitNewExchangeRate()}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitNewExchangeRate();
+                      }
+                    }}
+                    className="w-24 border border-indigo-300 rounded-lg px-2 py-1 text-xs font-bold text-right bg-white focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <span className="text-[10px] text-amber-700 font-semibold whitespace-nowrap">
+                    Verify spot rate
+                  </span>
+                </div>
+              )}
             </div>
 
             {initialClients.length > 0 && (
@@ -1373,7 +1923,7 @@ export default function InvoiceManagement({
               </div>
 
               <div className="sm:col-span-2">
-                <label className="block text-xs font-bold text-gray-700 mb-1">Physical / Billing Address (SA Invoice Requirement)</label>
+                <label className="block text-xs font-bold text-gray-700 mb-1">Physical / Billing Address (Billing / Tax Requirement)</label>
                 <input
                   type="text"
                   value={newClientAddress}
@@ -1426,7 +1976,15 @@ export default function InvoiceManagement({
                 <label className="block text-xs font-bold text-gray-700 mb-1">Initial Status</label>
                 <select
                   value={newStatus}
-                  onChange={(e) => setNewStatus(e.target.value)}
+                  onChange={(e) => {
+                    const nextSt = e.target.value;
+                    setNewStatus(nextSt);
+                    if (nextSt === 'PAID') {
+                      setNewAmountPaid(newNativeTotal);
+                    } else if (nextSt === 'UNPAID' || nextSt === 'DRAFT') {
+                      setNewAmountPaid(0);
+                    }
+                  }}
                   className="w-full border border-gray-300 rounded-lg px-3 py-2 text-xs bg-white font-bold focus:ring-2 focus:ring-orange-500"
                 >
                   <option value="UNPAID">UNPAID</option>
@@ -1438,12 +1996,15 @@ export default function InvoiceManagement({
 
               {(newStatus === 'PARTIAL' || newAmountPaid > 0) && (
                 <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">Deposit Received (ZAR)</label>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">
+                    Deposit Received ({newCurrency})
+                  </label>
                   <input
                     type="number"
                     step="0.01"
+                    min="0"
                     value={newAmountPaid}
-                    onChange={(e) => setNewAmountPaid(Number(e.target.value))}
+                    onChange={(e) => setNewAmountPaid(Math.max(0, Number(e.target.value) || 0))}
                     placeholder="0.00"
                     className="w-full border border-gray-300 rounded-lg px-3 py-2 text-xs font-bold focus:ring-2 focus:ring-orange-500 text-emerald-700"
                   />
@@ -1458,7 +2019,7 @@ export default function InvoiceManagement({
                 <button
                   type="button"
                   onClick={() =>
-                    setNewItems([...newItems, { description: 'Custom Service Scope Item', quantity: 1, unitPriceZar: 0, totalZar: 0 }])
+                    setNewItems([...newItems, { description: 'Custom Service Scope Item', quantity: 1, unitPrice: 0, total: 0 }])
                   }
                   className="text-xs font-bold text-orange-600 hover:text-orange-700 inline-flex items-center space-x-1 cursor-pointer"
                 >
@@ -1473,8 +2034,8 @@ export default function InvoiceManagement({
                     <tr>
                       <th className="px-3 py-2 text-left font-bold text-gray-600">Item Description</th>
                       <th className="px-3 py-2 text-center font-bold text-gray-600 w-16">Qty</th>
-                      <th className="px-3 py-2 text-right font-bold text-gray-600 w-32">Unit Price (ZAR)</th>
-                      <th className="px-3 py-2 text-right font-bold text-gray-600 w-32">Amount (ZAR)</th>
+                      <th className="px-3 py-2 text-right font-bold text-gray-600 w-32">Unit Price ({newCurrency})</th>
+                      <th className="px-3 py-2 text-right font-bold text-gray-600 w-32">Amount ({newCurrency})</th>
                       <th className="px-2 py-2 w-10"></th>
                     </tr>
                   </thead>
@@ -1487,7 +2048,7 @@ export default function InvoiceManagement({
                             value={item.description}
                             onChange={(e) => {
                               const copy = [...newItems];
-                              copy[idx].description = e.target.value;
+                              copy[idx] = { ...copy[idx], description: e.target.value };
                               setNewItems(copy);
                             }}
                             className="w-full border border-gray-300 rounded-md px-2 py-1 text-xs focus:ring-1 focus:ring-orange-500"
@@ -1500,8 +2061,12 @@ export default function InvoiceManagement({
                             value={item.quantity}
                             onChange={(e) => {
                               const copy = [...newItems];
-                              copy[idx].quantity = Number(e.target.value);
-                              copy[idx].totalZar = copy[idx].quantity * copy[idx].unitPriceZar;
+                              const nextQty = Number(e.target.value);
+                              copy[idx] = {
+                                ...copy[idx],
+                                quantity: nextQty,
+                                total: Math.round(nextQty * copy[idx].unitPrice * 100) / 100,
+                              };
                               setNewItems(copy);
                             }}
                             className="w-full border border-gray-300 rounded-md px-2 py-1 text-xs text-center focus:ring-1 focus:ring-orange-500"
@@ -1510,18 +2075,26 @@ export default function InvoiceManagement({
                         <td className="p-2">
                           <input
                             type="number"
-                            value={item.unitPriceZar}
+                            step="0.01"
+                            value={item.unitPrice}
                             onChange={(e) => {
                               const copy = [...newItems];
-                              copy[idx].unitPriceZar = Number(e.target.value);
-                              copy[idx].totalZar = copy[idx].quantity * copy[idx].unitPriceZar;
+                              const nextPrice = Number(e.target.value);
+                              copy[idx] = {
+                                ...copy[idx],
+                                unitPrice: nextPrice,
+                                total: Math.round(copy[idx].quantity * nextPrice * 100) / 100,
+                              };
                               setNewItems(copy);
                             }}
                             className="w-full border border-gray-300 rounded-md px-2 py-1 text-xs text-right focus:ring-1 focus:ring-orange-500"
                           />
                         </td>
                         <td className="p-2 text-right font-bold text-gray-900">
-                          {formatZAR((Number(item.quantity) || 1) * (Number(item.unitPriceZar) || 0))}
+                          {formatMoney(
+                            Math.round((Number(item.quantity) || 0) * (Number(item.unitPrice) || 0) * 100) / 100,
+                            newCurrency
+                          )}
                         </td>
                         <td className="p-2 text-center">
                           <button
@@ -1536,6 +2109,23 @@ export default function InvoiceManagement({
                     ))}
                   </tbody>
                 </table>
+              </div>
+
+              {/* Live Total & ZAR Accounting Equivalent */}
+              <div className="flex justify-end pt-2">
+                <div className="text-right">
+                  <div>
+                    <span className="text-xs text-gray-500 font-semibold">Total Invoice Amount: </span>
+                    <span className="text-base font-black text-gray-900 ml-2">
+                      {formatMoney(newNativeTotal, newCurrency)}
+                    </span>
+                  </div>
+                  {newCurrency === 'USD' && (
+                    <div className="text-[11px] text-indigo-700 font-semibold mt-0.5">
+                      ≈ {formatZAR(newZarEquivalent)} ZAR accounting equivalent (at R {newSafeRate.toFixed(2)}/USD)
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -1559,10 +2149,37 @@ export default function InvoiceManagement({
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* QUICK RECORD PAYMENT MODAL */}
-      {recordPaymentInvoice && (
+      {recordPaymentInvoice && (() => {
+        const payResolved = resolveInvoiceDisplayAmounts(recordPaymentInvoice);
+        const payCurrency = payResolved.currency;
+        const payRate = payResolved.exchangeRate;
+        const isPayUsd = payCurrency === 'USD';
+        const inputNum = Math.max(0, Number(paymentAmountInput) || 0);
+        const previewPaidDisplay = Math.min(
+          payResolved.totalDisplay,
+          paymentMode === 'set'
+            ? inputNum
+            : Math.round((payResolved.paidDisplay + inputNum) * 100) / 100
+        );
+        const isFullPreview =
+          payResolved.totalDisplay > 0 && previewPaidDisplay >= payResolved.totalDisplay - 0.005;
+        const previewBalDisplay = isFullPreview
+          ? 0
+          : Math.max(0, Math.round((payResolved.totalDisplay - previewPaidDisplay) * 100) / 100);
+        const previewPaidZar = isFullPreview
+          ? recordPaymentInvoice.amount
+          : Math.min(recordPaymentInvoice.amount, convertToZar(previewPaidDisplay, payCurrency, payRate));
+        const previewBalZar = Math.max(
+          0,
+          Math.round((recordPaymentInvoice.amount - previewPaidZar) * 100) / 100
+        );
+        const halfDepositDisplay = Math.round(payResolved.totalDisplay * 0.5 * 100) / 100;
+
+        return (
         <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-150">
           <div className="bg-white rounded-2xl border border-gray-200 shadow-2xl max-w-md w-full p-6 space-y-5">
             <div className="flex items-center justify-between border-b border-gray-100 pb-3">
@@ -1571,9 +2188,16 @@ export default function InvoiceManagement({
                   <DollarSign size={20} />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-gray-900">Update / Record Payment</h3>
+                  <div className="flex items-center gap-1.5">
+                    <h3 className="text-base font-bold text-gray-900">Update / Record Payment</h3>
+                    {isPayUsd && (
+                      <span className="inline-block px-1.5 py-0.5 text-[9px] font-extrabold rounded-full bg-indigo-100 text-indigo-800 border border-indigo-200">
+                        USD
+                      </span>
+                    )}
+                  </div>
                   <p className="text-xs text-gray-500">
-                    INV-{recordPaymentInvoice.id.slice(0, 8).toUpperCase()} — {recordPaymentInvoice.project}
+                    {formatInvoiceRef(recordPaymentInvoice.id)} — {recordPaymentInvoice.project}
                   </p>
                 </div>
               </div>
@@ -1582,13 +2206,13 @@ export default function InvoiceManagement({
               </button>
             </div>
 
-            {/* Mode Toggle: Set Total Paid vs Add Installment */}
+            {/* Mode Toggle: Set Total Paid vs Add Instalment */}
             <div className="grid grid-cols-2 gap-2 bg-gray-100 p-1 rounded-xl text-xs font-bold">
               <button
                 type="button"
                 onClick={() => {
                   setPaymentMode('set');
-                  setPaymentAmountInput(Number(recordPaymentInvoice.amountPaid || 0));
+                  setPaymentAmountInput(payResolved.paidDisplay);
                 }}
                 className={`py-2 px-3 rounded-lg transition-colors cursor-pointer ${
                   paymentMode === 'set' ? 'bg-white text-gray-900 shadow-2xs' : 'text-gray-600 hover:text-gray-900'
@@ -1600,51 +2224,93 @@ export default function InvoiceManagement({
                 type="button"
                 onClick={() => {
                   setPaymentMode('add');
-                  const rem = Math.max(0, recordPaymentInvoice.amount - (recordPaymentInvoice.amountPaid || 0));
-                  setPaymentAmountInput(rem);
+                  setPaymentAmountInput(payResolved.balanceDisplay);
                 }}
                 className={`py-2 px-3 rounded-lg transition-colors cursor-pointer ${
                   paymentMode === 'add' ? 'bg-white text-gray-900 shadow-2xs' : 'text-gray-600 hover:text-gray-900'
                 }`}
               >
-                + Add New Installment
+                + Add New Instalment
               </button>
             </div>
 
-            {(() => {
-              const prevPaid = Number(recordPaymentInvoice.amountPaid || 0);
-              const invTotal = Number(recordPaymentInvoice.amount || 0);
-              const inputNum = Math.max(0, Number(paymentAmountInput) || 0);
-              const previewPaid = Math.min(invTotal, paymentMode === 'set' ? inputNum : prevPaid + inputNum);
-              const previewBal = Math.max(0, invTotal - previewPaid);
-
-              return (
-                <div className="bg-gray-50 p-4 rounded-xl space-y-2 text-xs">
-                  <div className="flex justify-between text-gray-600">
-                    <span>Total Invoice Amount:</span>
-                    <span className="font-bold text-gray-900">{formatZAR(invTotal)}</span>
-                  </div>
-                  <div className="flex justify-between text-gray-600">
-                    <span>Previously Paid:</span>
-                    <span className="font-bold text-gray-700">{formatZAR(prevPaid)}</span>
-                  </div>
-                  <div className="flex justify-between text-emerald-800 border-t border-gray-200 pt-2 font-bold">
-                    <span>Updated Total Paid:</span>
-                    <span className="font-black text-emerald-700">{formatZAR(previewPaid)}</span>
-                  </div>
-                  <div className="flex justify-between text-gray-900 font-bold">
-                    <span>Updated Balance Remaining:</span>
-                    <span className="text-amber-800 font-black">{formatZAR(previewBal)}</span>
-                  </div>
-                </div>
-              );
-            })()}
+            <div className="bg-gray-50 p-4 rounded-xl space-y-2 text-xs">
+              <div className="flex justify-between text-gray-600">
+                <span>Total Invoice Amount:</span>
+                <span className="font-bold text-gray-900 text-right">
+                  {formatMoney(payResolved.totalDisplay, payCurrency)}
+                  {isPayUsd && (
+                    <span className="block text-[10px] font-medium text-gray-400">
+                      ≈ {formatZAR(recordPaymentInvoice.amount)}
+                    </span>
+                  )}
+                </span>
+              </div>
+              <div className="flex justify-between text-gray-600">
+                <span>Previously Paid:</span>
+                <span className="font-bold text-gray-700">
+                  {formatMoney(payResolved.paidDisplay, payCurrency)}
+                </span>
+              </div>
+              <div className="flex justify-between text-emerald-800 border-t border-gray-200 pt-2 font-bold">
+                <span>Updated Total Paid:</span>
+                <span className="font-black text-emerald-700 text-right">
+                  {formatMoney(previewPaidDisplay, payCurrency)}
+                  {isPayUsd && (
+                    <span className="block text-[10px] font-semibold text-emerald-600/80">
+                      ≈ {formatZAR(previewPaidZar)} ZAR
+                    </span>
+                  )}
+                </span>
+              </div>
+              <div className="flex justify-between text-gray-900 font-bold">
+                <span>Balance After Payment:</span>
+                <span className="text-amber-800 font-black text-right">
+                  {formatMoney(previewBalDisplay, payCurrency)}
+                  {isPayUsd && (
+                    <span className="block text-[10px] font-semibold text-amber-700/80">
+                      ≈ {formatZAR(previewBalZar)} ZAR
+                    </span>
+                  )}
+                </span>
+              </div>
+            </div>
 
             <form onSubmit={handleRecordPaymentSubmit} className="space-y-4">
               <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">
-                  {paymentMode === 'set' ? 'Total Amount Paid to Date (ZAR)' : 'Additional Payment Received (ZAR)'}
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-bold text-gray-700">
+                    {paymentMode === 'set'
+                      ? `Total Amount Paid to Date (${payCurrency})`
+                      : `Additional Payment Received (${payCurrency})`}
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPaymentAmountInput(
+                          paymentMode === 'set'
+                            ? halfDepositDisplay
+                            : Math.min(payResolved.balanceDisplay, halfDepositDisplay)
+                        )
+                      }
+                      className="px-2 py-0.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-md text-[10px] font-bold cursor-pointer"
+                    >
+                      50% Deposit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPaymentAmountInput(
+                          paymentMode === 'set' ? payResolved.totalDisplay : payResolved.balanceDisplay
+                        )
+                      }
+                      className="px-2 py-0.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-md text-[10px] font-bold cursor-pointer"
+                    >
+                      Pay Full Balance
+                    </button>
+                  </div>
+                </div>
                 <input
                   type="number"
                   step="0.01"
@@ -1658,7 +2324,8 @@ export default function InvoiceManagement({
                 <p className="text-[11px] text-gray-500 mt-1">
                   {paymentMode === 'set'
                     ? 'Directly sets the total partially paid amount on this invoice and updates the Project Statement.'
-                    : 'Adds this new payment installment to the previously paid amount and updates the Project Statement.'}
+                    : 'Adds this new payment instalment to the previously paid amount and updates the Project Statement.'}
+                  {isPayUsd && ` Entered in USD and booked to ZAR at R ${payRate.toFixed(2)}/USD.`}
                 </p>
               </div>
 
@@ -1681,13 +2348,18 @@ export default function InvoiceManagement({
             </form>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* PAYMENT REMINDER & MULTI-RECIPIENT MODAL */}
       {reminderModalInvoice && (() => {
         const inv = reminderModalInvoice;
-        const invNo = `INV-${inv.id.slice(0, 8).toUpperCase()}`;
+        const invNo = formatInvoiceRef(inv.id);
         const balanceDue = Math.max(0, Number(inv.amount || 0) - Number(inv.amountPaid || 0));
+        const {
+          currency: remCurrency,
+          balanceDisplay: remBalanceDisplay,
+        } = resolveInvoiceDisplayAmounts(inv);
         const daysOverdue = Number(inv.daysOverdue || 0);
         const isOverdue = (inv.status || '').toUpperCase() !== 'PAID' && daysOverdue > 0;
         const autoRemindOn = inv.autoRemind !== false;
@@ -1747,7 +2419,14 @@ export default function InvoiceManagement({
                   </div>
                   <div className="text-right">
                     <div className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Balance Due</div>
-                    <div className="font-black text-amber-800 text-sm">{formatZAR(balanceDue)}</div>
+                    <div className="font-black text-amber-800 text-sm">
+                      {formatMoney(remBalanceDisplay, remCurrency)}
+                    </div>
+                    {remCurrency === 'USD' && (
+                      <div className="text-[10px] text-gray-400 font-medium">
+                        ≈ {formatZAR(balanceDue)}
+                      </div>
+                    )}
                   </div>
                   <div>
                     <div className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Due Status</div>
